@@ -77,7 +77,9 @@ test("single-record error preview requires exact fresh approval and never export
 
 test("error preview redacts before truncating and omits payloads, credentials and stack traces", () => {
   for (const value of ['Error: {"password":"private"}', "Error password=private", "Error\n at Private.Frame()",
-    "<xml>private</xml>", "Bearer private", "Error eyJhbGciOiJIUzI1NiJ9.private.signature"]) {
+    "<xml>private</xml>", "Bearer private", "Error eyJhbGciOiJIUzI1NiJ9.private.signature",
+    "Failed with AccessKey=syntheticcredential", "Failed with access_key: syntheticcredential",
+    "Failed with ACCESS-KEY = syntheticcredential", "Failed with access key: syntheticcredential"]) {
     assert.equal(sanitizeErrorPreview(value).message, null);
   }
   const result = sanitizeErrorPreview("HTTP 500 failed for 'private-record' 12345678-1234-1234-1234-123456789abc " +

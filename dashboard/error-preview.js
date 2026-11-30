@@ -84,7 +84,7 @@ export function sanitizeErrorPreview(value) {
   }
   const withoutUrls = value.replace(/https?:\/\/[^\s)]+/giu, "");
   if (/[{}[\]<>]|(?:^|\n)\s*at\s+\S+/iu.test(value) ||
-      /(?:payload|request\s*body|response\s*body|authorization|cookie|password|secret|token|connectionstring|accountkey|api[-_ ]?key)\s*[:=]/iu.test(withoutUrls) ||
+      /(?:payload|request\s*body|response\s*body|authorization|cookie|password|secret|token|connectionstring|accountkey|(?:api|access)[-_ ]?key)\s*[:=]/iu.test(withoutUrls) ||
       /-----BEGIN|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/u.test(value)) {
     return { message: null, reason: "unsafe-or-payload" };
   }

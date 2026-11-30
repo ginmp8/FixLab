@@ -13,6 +13,13 @@ and a spawned stdio transport; session permissions, managed settings, tools
 and extensions use the v2 option groups. A protocol mismatch blocks execution
 before intake rather than counting missing stages as completed.
 
+Native executor prompts treat dashboard permission status as a point-in-time
+snapshot, not an enduring blocker. They await outstanding tools and re-read
+status serially, matching the instance, job and request identity before asking
+for a decision or stopping a stage. A completed concurrent tool settles only its
+own request; denial, managed policy, sign-in and write approvals remain separate.
+The MCP status tool exposes the same snapshot semantics to connected clients.
+
 The optional `fixlab watch` entry point polls explicitly tagged ADO work items
 assigned to the authenticated Azure DevOps user (`@Me`)
 under reviewed application area paths. It derives repository authority from the
@@ -185,7 +192,8 @@ cannot be replayed. Only one operation-ID predicate, one severity-3/4 trace reco
 and a 200-character message are permitted. The reader makes no transient retry,
 returns only timestamp/error columns (never normal `traceEvidence`), redacts
 detected URLs, identities and identifiers before truncation, and omits payload-,
-credential- or stack-shaped content. Empty/omitted output is not an error diagnosis.
+credential- or stack-shaped content, including access-key assignments with camel-case,
+underscore, hyphen or space spellings. Empty/omitted output is not an error diagnosis.
 This opt-in does not modify the repository profile or authorize unattended use.
 Redaction is conservative and may remove useful context; it is not raw log export.
 Source-guided incident analysis is shared by the dashboard, headless CLI and
