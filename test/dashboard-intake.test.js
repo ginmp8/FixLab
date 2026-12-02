@@ -22,6 +22,7 @@ import { EventEmitter } from "node:events";
 import {
   createAzureDevOpsLoader,
   createAzureDevOpsTicketClient,
+  createAzureDevOpsTokenProvider,
   azureDevOpsCommentFingerprint,
   formatAzureDevOpsComment,
   MAX_SCREENSHOT_BYTES,
@@ -3136,6 +3137,172 @@ test("executor launch failures release a lease only when launch is explicitly kn
       }
     } finally { fixture.cleanup(); }
   }
+});
+
+test("ADO token reuse is bounded by expiry and stays invalidatable in memory", () => {
+  let time = 1800000000000;
+  let calls = 0;
+  let lifetime = 3600;
+  const provider = createAzureDevOpsTokenProvider({
+    now: () => time,
+    run(command, args) {
+      assert.equal(command, "az");
+      assert.deepEqual(args, ["account", "get-access-token", "--resource",
+        "499b84ac-1321-427f-aa17-267ca6975798", "--output", "json"]);
+      calls += 1;
+      return { status: 0, stdout: JSON.stringify({
+        accessToken: `private-test-token-${calls}`,
+        ...(lifetime === null ? {} : { expires_on: Math.floor(time / 1000) + lifetime })
+      }) };
+    }
+  });
+  assert.equal(provider(), "private-test-token-1");
+  time += 299000;
+  assert.equal(provider(), "private-test-token-1");
+  assert.equal(calls, 1);
+  time += 1000;
+  assert.equal(provider(), "private-test-token-2");
+  provider.invalidate();
+  lifetime = 121;
+  assert.equal(provider(), "private-test-token-3");
+  time += 1000;
+  assert.equal(provider(), "private-test-token-4");
+  provider.invalidate();
+  lifetime = null;
+  assert.equal(provider(), "private-test-token-5");
+  assert.equal(provider(), "private-test-token-6");
+  lifetime = -1;
+  assert.throws(provider, /expired access token/u);
+});
+
+test("ADO token acquisition bounds timeout retries and never exposes CLI credential output", () => {
+  const valid = { status: 0, stdout: JSON.stringify({ accessToken: "private-test-token" }) };
+  const timeout = { status: null, error: { code: "ETIMEDOUT" }, stderr: "private-test-token" };
+  let calls = 0;
+  const recovered = createAzureDevOpsTokenProvider({
+    run: () => ++calls === 1 ? timeout : valid
+  });
+  assert.equal(recovered(), "private-test-token");
+  assert.equal(calls, 2);
+  for (const [result, code, count] of [
+    [timeout, "FIXLAB_ADO_TOKEN_TIMEOUT", 2],
+    [{ status: 1, stderr: "private-test-token AADSTS50076 person@example.invalid" }, "FIXLAB_ADO_TOKEN_UNAVAILABLE", 1],
+    [{ status: 0, stdout: "private-test-token invalid JSON" }, "FIXLAB_ADO_TOKEN_RESPONSE", 1],
+    [{ status: 0, stdout: "{}" }, "FIXLAB_ADO_TOKEN_RESPONSE", 1]
+  ]) {
+    let attempts = 0;
+    const provider = createAzureDevOpsTokenProvider({ run() { attempts += 1; return result; } });
+    assert.throws(provider, error => {
+      assert.equal(error.code, code);
+      assert.doesNotMatch(error.message, /private-test-token|person@example/u);
+      if (result.status === 1) { assert.match(error.message, /AADSTS50076/u); }
+      return true;
+    });
+    assert.equal(attempts, count);
+  }
+});
+
+test("ADO 401 invalidates the shared token without replaying loader or client requests", async () => {
+  for (const source of ["loader", "client"]) {
+    let tokens = 0;
+    let requests = 0;
+    const tokenProvider = createAzureDevOpsTokenProvider({
+      run() {
+        tokens += 1;
+        return { status: 0, stdout: JSON.stringify({
+          accessToken: "private-test-token", expires_on: Math.floor(Date.now() / 1000) + 3600
+        }) };
+      }
+    });
+    tokenProvider();
+    const profile = { azureDevOps: { organization: "example-org", project: "Example Project" } };
+    const options = { tokenProvider, requestJson: async () => {
+      requests += 1;
+      throw Object.assign(new Error("Denied private-test-token"), { httpStatus: 401 });
+    } };
+    const run = source === "loader"
+      ? () => createAzureDevOpsLoader(options)({ workItem: "42", profile, includeImages: false })
+      : () => createAzureDevOpsTicketClient({ ...options, profile }).findTagged("FixLab", ["Example Project\\Application"]);
+    await assert.rejects(run, error => {
+      assert.equal(error.httpStatus, 401);
+      assert.doesNotMatch(error.message, /private-test-token/u);
+      return true;
+    });
+    assert.equal(requests, source === "loader" ? 2 : 1);
+    tokenProvider();
+    assert.equal(tokens, 2);
+  }
+});
+
+test("watcher retries blocked read-only polls and confirms idle only after ADO reads finish", async () => {
+  const fixture = ticketFixture();
+  const controller = new AbortController();
+  try {
+    await fixture.run({ execute: async () => ({ outcome: "analysis", summary: "Already investigated." }) });
+    let polls = 0;
+    let waits = 0;
+    const events = [];
+    fixture.client.findTagged = async () => {
+      polls += 1;
+      assert.equal(readTicketAutomationHistory(fixture.repository).status, "polling");
+      if (polls === 1) {
+        throw Object.assign(new Error("Token acquisition unavailable."), { code: "FIXLAB_ADO_TOKEN_UNAVAILABLE" });
+      }
+      return [42];
+    };
+    fixture.client.load = async () => {
+      assert.equal(readTicketAutomationHistory(fixture.repository).status, "polling");
+      if (polls === 2) {
+        throw Object.assign(new Error("Token acquisition timed out."), { code: "FIXLAB_ADO_TOKEN_TIMEOUT" });
+      }
+      return structuredClone(fixture.item);
+    };
+    await assert.rejects(fixture.run({
+      once: false, signal: controller.signal, onEvent: message => events.push(message),
+      execute() { assert.fail("Completed work must not rerun after read recovery."); },
+      async wait(milliseconds) {
+        assert.equal(milliseconds, fixture.plan.pollSeconds * 1000);
+        waits += 1;
+        const history = readTicketAutomationHistory(fixture.repository);
+        assert.equal(history.status, waits < 3 ? "blocked" : "idle");
+        if (waits === 3) {
+          assert.match(history.message, /ADO scan completed; checked work items: 42/u);
+          controller.abort();
+          controller.signal.throwIfAborted();
+        }
+      }
+    }), { name: "AbortError" });
+    assert.equal(polls, 3);
+    assert.equal(events.length, 2);
+    assert.equal(fixture.posted.length, 1);
+    assert.equal(readTicketAutomationHistory(fixture.repository).attempts.length, 1);
+    fixture.client.findTagged = async () => {
+      throw Object.assign(new Error("Token acquisition unavailable."), { code: "FIXLAB_ADO_TOKEN_UNAVAILABLE" });
+    };
+    await assert.rejects(fixture.run({
+      execute() { assert.fail("A failed single-pass read must not execute."); }
+    }), { code: "FIXLAB_ADO_TOKEN_UNAVAILABLE" });
+  } finally { fixture.cleanup(); }
+});
+
+test("watcher never treats a token failure during feedback as a retryable discovery poll", async () => {
+  const fixture = ticketFixture();
+  let writes = 0;
+  fixture.client.comment = async () => {
+    writes += 1;
+    throw Object.assign(new Error("Token acquisition timed out."), { code: "FIXLAB_ADO_TOKEN_TIMEOUT" });
+  };
+  try {
+    await assert.rejects(fixture.run({
+      once: false,
+      execute: async () => ({ outcome: "analysis", summary: "The scoped finding." }),
+      wait() { assert.fail("Uncertain feedback must not enter the read-only poll retry."); }
+    }), { code: "FIXLAB_ADO_TOKEN_TIMEOUT" });
+    assert.equal(writes, 1);
+    const history = readTicketAutomationHistory(fixture.repository);
+    assert.equal(history.status, "blocked");
+    assert.equal(history.attempts[0].status, "feedback-pending");
+  } finally { fixture.cleanup(); }
 });
 
 test("ADO automation client confines reads and feedback to the configured project and verifies draft state", async () => {

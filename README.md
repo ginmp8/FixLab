@@ -74,6 +74,9 @@ are excluded; the tag and reviewed area filters still apply.
 Use **Watcher jobs** in the existing dashboard for attempt status,
 recorded activity, check outcomes and work-item/PR links. **Review interrupted
 attempt** offers separately confirmed recovery without editing private files.
+`Polling` means ADO reads are underway; `idle` confirms a completed scan and lists
+the checked tickets. Token-acquisition failures remain visibly blocked and retry
+at the normal interval without restarting investigations or repeating writes.
 Older attempts may
 have basic history only. Optional `--resolve-on-completion` hands off a verified
 draft PR or confirmed cause as `Resolved`; this is not merge or deployment.

@@ -1083,7 +1083,7 @@ export function readTicketAutomationHistory(repository) {
     };
   }).reverse();
   return {
-    status: ["idle", "investigating", "stopped", "blocked"].includes(state.watcher?.status)
+    status: ["polling", "idle", "investigating", "stopped", "blocked"].includes(state.watcher?.status)
       ? state.watcher.status : "unknown",
     updatedAt: typeof state.watcher?.updatedAt === "string" && Number.isFinite(Date.parse(state.watcher.updatedAt))
       ? state.watcher.updatedAt : null,
@@ -1302,7 +1302,7 @@ export async function watchTickets({
   resumeWorkItemId,
   client = createAzureDevOpsTicketClient({ profile: plan.profile }),
   execute, prepareSnapshot = prepareTicketSnapshot, renderTraceResults = renderTraceImage,
-  signal, onEvent = message => console.log(message)
+  signal, wait = sleep, onEvent = message => console.log(message)
 }) {
   if (!confirmed || !allowAllTools || typeof execute !== "function") {
     throw new Error("Review the plan, then explicitly pass --yes --allow-all-tools for this watcher session. This permits its selected ticket jobs, not unconfigured production access, business-data writes, merges or deployments.");
@@ -1764,7 +1764,7 @@ ${entry.relatedPullRequests.length > 5 ? "Additional linked PRs remain in privat
       if (!resumeEntry) { throw new Error("No authentication-paused job exists for the requested work item."); }
       if (resumeEntry.status === "feedback-pending") { await feedback(resumeEntry); }
     }
-    report("idle");
+    report("polling", "Starting the ADO scan; no successful poll is confirmed yet.");
     do {
       signal?.throwIfAborted();
       verifyScope();
@@ -1790,50 +1790,66 @@ ${entry.relatedPullRequests.length > 5 ? "Additional linked PRs remain in privat
           if (once) { return; }
           continue;
         }
-        const ids = await client.findTagged(plan.tag, plan.areaPaths);
-        for (const id of ids) {
-          signal?.throwIfAborted();
-          const item = await client.load(id);
-          if (!eligible(item, plan)) {
-            continue;
+        let reading = true;
+        const checked = [];
+        report("polling", "Checking assigned, tagged ADO work items.");
+        try {
+          const ids = await client.findTagged(plan.tag, plan.areaPaths);
+          for (const id of ids) {
+            signal?.throwIfAborted();
+            reading = true;
+            const item = await client.load(id);
+            reading = false;
+            checked.push(id);
+            if (!eligible(item, plan)) {
+              continue;
+            }
+            const previous = [...state.entries].reverse().find(entry => entry.id === id);
+            if (previous?.status === "authentication-pending") { continue; }
+            const reopened = previous?.resolution?.status === "resolved" &&
+              Number.isSafeInteger(item.revision) && Number.isSafeInteger(previous.resolution.revision) &&
+              item.revision > previous.resolution.revision;
+            const migration = plan.migrations.find(approval => approval.workItemId === id);
+            const productionEvidence = productionEvidenceFor(plan, id);
+            // A revoked grant is historical fingerprint context, never current execution authority.
+            const context = {
+              ...previous,
+              ...(reopened ? { reopenedRevision: item.revision } : {}),
+              ...(migration ? { migrationApproval: hash(JSON.stringify(migration)) } : {}),
+              ...(productionEvidence.length ? { productionEvidenceApproval: hash(JSON.stringify(productionEvidence)) } : {})
+            };
+            const revision = revisionFor(item, context);
+            if (state.entries.some(entry => entry.id === id && entry.fingerprint === revision.fingerprint &&
+                !(entry.status === "reconciled" && entry.recovery?.at(-1)?.decision === "retry"))) {
+              continue;
+            }
+            if (state.entries.length >= 1000) {
+              throw new Error("The automation journal reached its 1000-execution limit; review and archive it before continuing.");
+            }
+            const request = ticketRequest(item, plan, feedbackFingerprints(state.entries, id));
+            const entry = { id, title: recordedText(item.title, 200), ...revision, status: "snapshot-pending",
+              runtime: plan.runtime, configuration: approvedConfiguration,
+              ...(typeof client.commentIds === "function" ? { feedbackFormat: "concise" } : {}),
+              startedAt: new Date().toISOString(),
+              details: { summary: "", activity: [], checks: [], omittedActivity: 0 } };
+            state.entries.push(entry);
+            await investigate(item, entry, false, request);
+            break;
           }
-          const previous = [...state.entries].reverse().find(entry => entry.id === id);
-          if (previous?.status === "authentication-pending") { continue; }
-          const reopened = previous?.resolution?.status === "resolved" &&
-            Number.isSafeInteger(item.revision) && Number.isSafeInteger(previous.resolution.revision) &&
-            item.revision > previous.resolution.revision;
-          const migration = plan.migrations.find(approval => approval.workItemId === id);
-          const productionEvidence = productionEvidenceFor(plan, id);
-          // A revoked grant is historical fingerprint context, never current execution authority.
-          const context = {
-            ...previous,
-            ...(reopened ? { reopenedRevision: item.revision } : {}),
-            ...(migration ? { migrationApproval: hash(JSON.stringify(migration)) } : {}),
-            ...(productionEvidence.length ? { productionEvidenceApproval: hash(JSON.stringify(productionEvidence)) } : {})
-          };
-          const revision = revisionFor(item, context);
-          if (state.entries.some(entry => entry.id === id && entry.fingerprint === revision.fingerprint &&
-              !(entry.status === "reconciled" && entry.recovery?.at(-1)?.decision === "retry"))) {
-            continue;
+          report("idle", `ADO scan completed; checked work items: ${checked.join(", ") || "none"}.`);
+        } catch (error) {
+          if (signal?.aborted || once || !reading ||
+              !["FIXLAB_ADO_TOKEN_TIMEOUT", "FIXLAB_ADO_TOKEN_UNAVAILABLE"].includes(error.code)) {
+            throw error;
           }
-          if (state.entries.length >= 1000) {
-            throw new Error("The automation journal reached its 1000-execution limit; review and archive it before continuing.");
-          }
-          const request = ticketRequest(item, plan, feedbackFingerprints(state.entries, id));
-          const entry = { id, title: recordedText(item.title, 200), ...revision, status: "snapshot-pending",
-            runtime: plan.runtime, configuration: approvedConfiguration,
-            ...(typeof client.commentIds === "function" ? { feedbackFormat: "concise" } : {}),
-            startedAt: new Date().toISOString(),
-            details: { summary: "", activity: [], checks: [], omittedActivity: 0 } };
-          state.entries.push(entry);
-          await investigate(item, entry, false, request);
-          break;
+          report("blocked", error.message);
+          onEvent(`ADO polling is blocked: ${error.message} No investigation or feedback was started by the failed read. The next scoped poll retries in ${plan.pollSeconds} seconds.`);
         }
       }
       if (once) {
         return;
       }
-      await sleep(plan.pollSeconds * 1000, undefined, { signal });
+      await wait(plan.pollSeconds * 1000, undefined, { signal });
     } while (true);
   } catch (error) {
     releaseLock = !error.ownedExecutorRunning;
