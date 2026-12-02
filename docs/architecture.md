@@ -19,6 +19,9 @@ Dashboards and binary attachments remain unread; missing scanner evidence
 retains a precise blocker. Shared runtime, watcher and initialized-agent
 instructions distinguish applicability, code fix, deployment and scanner
 clearance without authorizing production changes or speculative upgrades.
+Dashboard prompts add this guidance only for security-related requests or loaded
+work-item metadata. Interactive CLI sessions reuse packaged-agent guidance
+instead of duplicating the security paragraph on the Windows command line.
 
 An optional repository-owned remediation selector names a separately installed
 private Agency profile. Agency arguments select it before the engine separator

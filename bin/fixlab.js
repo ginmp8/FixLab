@@ -67,7 +67,7 @@ import { issuePlanConfiguration, issuePlanContext, runIssuePlanCommand, SOURCE_G
 import { runSessionRecoveryCommand } from "../dashboard/session-recovery.js";
 import { createExecutorLease } from "../dashboard/executor-lease.js";
 import { restoreJobWorktree } from "../dashboard/job-worktree.js";
-import { discoverSecurityEvidence, securityEvidenceReadiness, securityRemediationProfile, SECURITY_EVIDENCE_GUIDANCE } from "../dashboard/security-evidence.js";
+import { discoverSecurityEvidence, securityEvidenceContext, securityEvidenceReadiness, securityRemediationProfile } from "../dashboard/security-evidence.js";
 
 const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const profileRelativePath = join(
@@ -1156,7 +1156,7 @@ function launch(repository, request, runtime, targetEnvironment = "", model = ""
   }
 
   const guidance = [
-    SECURITY_EVIDENCE_GUIDANCE,
+    ...(request ? [securityEvidenceContext(request)] : []),
     ...(analysisEvidence.length ? [analysisEvidenceContext(analysisEvidence)] : []),
     issuePlanContext(issuePlans),
     ...(analysisEvidence.length || issuePlans.traces.length ? [SOURCE_GUIDED_ANALYSIS] : []),

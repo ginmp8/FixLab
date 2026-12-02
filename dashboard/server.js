@@ -47,7 +47,7 @@ import { componentRetrievalGuidance } from "./affected-surface.js";
 import { apiAuthenticationConfiguration } from "./api-authentication.js";
 import { analysisEvidenceContext, configuredAnalysisEvidence } from "./analysis-evidence.js";
 import { issuePlanConfiguration, issuePlanContext, SOURCE_GUIDED_ANALYSIS } from "./issue-plans.js";
-import { SECURITY_EVIDENCE_GUIDANCE, securityRemediationProfile } from "./security-evidence.js";
+import { securityEvidenceContext, securityRemediationProfile } from "./security-evidence.js";
 import { createDevWriteApproval, createPpeWriteApproval, createPostBaseApproval, createPostWriteApproval, inspectPostBaseConfiguration, inspectDevApiConfiguration, inspectPpeWriteConfiguration, isOriginWriteApproval, persistentDevApiConfiguration } from "./dev-post.js";
 import { browserConfigurationErrors } from "./repository-setup.js";
 import { applyRepositorySettings, inspectRepositorySettings, localRepository, planRepositorySettings } from "./repository-settings.js";
@@ -1238,6 +1238,7 @@ export function buildJobPrompt({
       commentsWarning
     })
   );
+  const securityGuidance = securityEvidenceContext(`${request}\n${JSON.stringify(intakeSummary)}`);
   const bugResults = extractBugResults(request, intakeWorkItems);
   const outputProtocol = `FixLab output protocol (follow before any tool call):
 - First emit FIXLAB_STAGE|intake|running|Accepted the request and starting intake.
@@ -1341,7 +1342,7 @@ ${intakeSummary.length ? `Loaded work items: ${JSON.stringify(intakeSummary)}\n`
 Repository requirements:
 - Read .github/fixlab/repository-profile.json and all applicable repository instructions; preserve safety, authentication, environment and process ownership.
 ${COPILOT_EXECUTION_GUIDANCE}
-${SECURITY_EVIDENCE_GUIDANCE}
+${securityGuidance}
 ${RUNTIME_RECOVERY_GUIDANCE}
 ${browserDataGuidance}
 ${apiOnly ? API_ONLY_PLAYWRIGHT_GUIDANCE : EXISTING_APPLICATION_GUIDANCE}
@@ -1400,7 +1401,7 @@ Use this concise metadata only to avoid repeated discovery. Verify task-specific
 Repository requirements:
 - Read .github/fixlab/repository-profile.json and all repository-owned instructions before acting.
 ${COPILOT_EXECUTION_GUIDANCE}
-${SECURITY_EVIDENCE_GUIDANCE}
+${securityGuidance}
 ${RUNTIME_RECOVERY_GUIDANCE}
 ${browserDataGuidance}
 ${apiOnly ? API_ONLY_PLAYWRIGHT_GUIDANCE : ""}

@@ -13,6 +13,11 @@ test("security finding guidance reaches each runtime, watcher and initialized ag
   for (const mode of ["fix-and-validate", "validate-only", "playwright-only"]) {
     assert.ok(buildJobPrompt({ request: "Investigate the security finding.", mode })
       .includes(SECURITY_EVIDENCE_GUIDANCE), mode);
+    assert.ok(buildJobPrompt({ request: "Investigate the linked ticket.", mode,
+      workItem: { id: 1, title: "[S360] Hercules vulnerability" } })
+      .includes(SECURITY_EVIDENCE_GUIDANCE), mode);
+    assert.ok(!buildJobPrompt({ request: "Validate the reported behavior.", mode })
+      .includes(SECURITY_EVIDENCE_GUIDANCE), mode);
   }
   for (const path of [
     "agents/fixlab.md", "com.github.copilot/agents/fixlab.agent.md",
@@ -23,7 +28,7 @@ test("security finding guidance reaches each runtime, watcher and initialized ag
       .replace(/\s+/gu, " ").includes(SECURITY_EVIDENCE_GUIDANCE), path);
   }
   for (const [path, usage] of [
-    ["bin/fixlab.js", /const guidance = \[\s+SECURITY_EVIDENCE_GUIDANCE/u],
+    ["bin/fixlab.js", /request \? \[securityEvidenceContext\(request\)\]/u],
     ["dashboard/ticket-automation.js", /SOURCE_GUIDED_ANALYSIS,\s+SECURITY_EVIDENCE_GUIDANCE/u]
   ]) {
     assert.match(readFileSync(new URL(`../${path}`, import.meta.url), "utf8"), usage);
