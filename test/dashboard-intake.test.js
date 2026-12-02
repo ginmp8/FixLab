@@ -2860,6 +2860,97 @@ test("ticket executor requires a successful exit and one bounded structured outc
   } finally { fixture.cleanup(); }
 });
 
+test("ticket executor repairs one rejected report only after releasing the stopped session lease", async () => {
+  const fixture = ticketFixture();
+  try {
+    let attempts = 0;
+    let stopped = false;
+    let sessionId;
+    const activities = [];
+    const result = await executeTicketAgent({
+      repository: fixture.repository, prompt: "An authorized bounded investigation.",
+      onOutput() {}, onActivity(value) { activities.push(value); },
+      executor(options) {
+        attempts += 1;
+        if (attempts === 1) {
+          sessionId = options.sessionId;
+          options.onOutput("stdout", `FIXLAB_TICKET_RESULT|${JSON.stringify({
+            outcome: "analysis", summary: "Existing source fix identified.",
+            report: { evidence: ["x".repeat(201)] }
+          })}\n`);
+        } else {
+          assert.equal(attempts, 2);
+          assert.equal(stopped, true);
+          assert.equal(options.sessionId, sessionId);
+          assert.equal(options.resume, true);
+          assert.equal(options.mode, "validate-only");
+          assert.match(options.prompt, /REPORTING-ONLY/u);
+          assert.match(options.prompt, /Do not call tools, run commands, repeat checks/u);
+          options.onOutput("stdout", 'FIXLAB_TICKET_RESULT|{"outcome":"analysis","summary":"Existing source fix identified; deployment remains unverified."}\n');
+        }
+        return {
+          completion: Promise.resolve({ code: 0 }), hasStopped: () => stopped,
+          terminate() { stopped = true; }
+        };
+      }
+    });
+    assert.equal(attempts, 2);
+    assert.equal(result.outcome, "analysis");
+    assert.deepEqual(activities.map(value => value.status), ["running", "passed"]);
+  } finally { fixture.cleanup(); }
+});
+
+test("ticket report repair is bounded and ambiguous frames never resume the executor", async () => {
+  const fixture = ticketFixture();
+  try {
+    for (const scenario of ["invalid", "duplicate", "conflicting"]) {
+      let attempts = 0;
+      const displayed = [];
+      const result = await executeTicketAgent({
+        repository: fixture.repository, prompt: "A bounded investigation.",
+        onOutput(_stream, text) { displayed.push(text); },
+        executor(options) {
+          attempts += 1;
+          const frame = scenario === "duplicate"
+            ? 'FIXLAB_TICKET_RESULT|{"outcome":"analysis","summary":"One result."}\n'
+            : 'FIXLAB_TICKET_RESULT|{"outcome":"invalid","summary":"Bearer private-value"}\n';
+          options.onOutput("stdout", frame + (scenario === "duplicate" ? frame : ""));
+          if (scenario === "conflicting") {
+            options.onOutput("stdout", 'FIXLAB_TICKET_RESULT|{"outcome":"analysis","summary":"A conflicting result."}\n');
+          }
+          return { completion: Promise.resolve({ code: 0 }), hasStopped: () => true, terminate() {} };
+        }
+      });
+      assert.equal(attempts, scenario === "invalid" ? 2 : 1);
+      assert.equal(result.outcome, "blocked");
+      assert.doesNotMatch(displayed.join(""), /private-value|FIXLAB_TICKET_RESULT/u);
+    }
+  } finally { fixture.cleanup(); }
+});
+
+test("ticket report repair does not resume a cancelled or unverified-running executor", async () => {
+  for (const cancelled of [false, true]) {
+    const fixture = ticketFixture();
+    try {
+      const controller = new AbortController();
+      let attempts = 0;
+      const run = executeTicketAgent({
+        repository: fixture.repository, prompt: "A bounded investigation.", signal: controller.signal,
+        onOutput() {},
+        executor(options) {
+          attempts += 1;
+          options.onOutput("stdout", 'FIXLAB_TICKET_RESULT|{"outcome":"invalid","summary":"Rejected."}\n');
+          if (cancelled) { controller.abort(); }
+          return { completion: Promise.resolve({ code: 0 }), hasStopped: () => cancelled, terminate() {} };
+        }
+      });
+      if (cancelled) { assert.equal((await run).outcome, "blocked"); }
+      else { await assert.rejects(run, error => error.ownedExecutorRunning === true); }
+      assert.equal(attempts, 1);
+    } finally { fixture.cleanup(); }
+  }
+});
+
 test("ticket output is redacted before forwarding, including split credentials and final stderr fragments", async () => {
   const fixture = ticketFixture();
   try {

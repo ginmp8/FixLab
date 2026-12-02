@@ -457,11 +457,42 @@ function ticketFeedback(marker, result, resolveItem, tableFormat = false, timest
     : "Detailed findings, evidence and planned work remain in Watcher jobs."}`;
 }
 
-export async function executeTicketAgent({
+export async function executeTicketAgent(options) {
+  const sessionId = options.sessionId ?? randomUUID();
+  let repairable = false;
+  const result = await executeTicketAgentAttempt({
+    ...options, sessionId, onInvalidResult(value) { repairable = value; }
+  });
+  if (!repairable || options.signal?.aborted) { return result; }
+  options.onActivity?.({
+    timestamp: new Date().toISOString(), kind: "check", name: "ticket result reporting",
+    status: "running",
+    message: "The final report was rejected. Requesting one reporting-only correction in the same stopped session; completed work must not be repeated."
+  });
+  const corrected = await executeTicketAgentAttempt({
+    ...options, sessionId, resume: true, mode: "validate-only",
+    prompt: `Your previous investigation's final ticket result was rejected by the bounded reporting contract. This is one REPORTING-ONLY correction in the same owned session, not a new investigation or fix phase.
+Use only evidence already obtained in this session. Do not call tools, run commands, repeat checks, edit files, create or update a PR, post comments, change state or request additional access. Preserve failed, blocked, skipped and unverified checks. Never invent a successful result; if retained evidence is insufficient, return outcome "blocked" with that limitation.
+Emit exactly one single-line FIXLAB_TICKET_RESULT| followed by a JSON object, without Markdown fences or additional result frames. Required: outcome ("analysis", "blocked", "failed", or "draft-pr") and a nonempty summary of at most 6000 characters. Use draft-pr only for an already-created, verified draft and include its positive integer pullRequestId; do not create one now.
+For a version-review analysis retain versionComparison with the original exact latestCommit, deployedCommit:null unless already verified, finding ("unknown", "needs-fix", or "already-fixed"), and evidence of at most 1000 characters. Include deployedEvidence only for an already-verified deployed SHA. An already-fixed finding requires outcome analysis and no pullRequestId.
+Optional report permits only rootCause (nonempty text, at most 500 characters), evidence, changesMade, inProgress, plannedWork, validation and nextSteps (each an array of at most four nonempty strings of at most 200 characters each). Omit empty sections. Optional confirmedCause requires outcome analysis and cause, evidence and nextSteps, each nonempty and at most 1000 characters; omit it unless the cause is established. Optional completedStory likewise requires finding, evidence and reason and no outstanding work; never use it for bugs. Omit optional fields when uncertain. Keep secrets, identities, private endpoints, raw records and credentials out of every field.`,
+    onInvalidResult() {}
+  });
+  options.onActivity?.({
+    timestamp: new Date().toISOString(), kind: "check", name: "ticket result reporting",
+    status: corrected.outcome === "blocked" || corrected.outcome === "failed" ? "blocked" : "passed",
+    message: corrected.outcome === "blocked" || corrected.outcome === "failed"
+      ? "The single reporting correction did not produce a successful investigation outcome; no new work was authorized."
+      : "The corrected report passed the bounded contract; recorded checks and PRs still require their existing verification."
+  });
+  return corrected;
+}
+
+async function executeTicketAgentAttempt({
   executor, repository, prompt, runtimeDirectories, signal,
   sessionId = randomUUID(), resume = false, onSession = () => {}, mode = "fix-and-validate",
   idleTimeoutMs = 20 * 60 * 1000, onOutput = (stream, text) => process[stream].write(text),
-  onActivity = () => {}
+  onActivity = () => {}, onInvalidResult = () => {}
 }) {
   signal?.throwIfAborted();
   if (!Number.isSafeInteger(idleTimeoutMs) || idleTimeoutMs < 100 || idleTimeoutMs > 86400000) {
@@ -486,6 +517,8 @@ export async function executeTicketAgent({
   const lease = createExecutorLease(repository, randomUUID()).acquire(sessionId);
   let releaseLease = false;
   let outcome;
+  let resultFrames = 0;
+  let rejectedReport = false;
   let problem = "";
   let handle;
   let idleTimer;
@@ -524,7 +557,7 @@ export async function executeTicketAgent({
   };
   const interrupted = () => stop("The owner stopped the ticket investigation.");
   const line = text => {
-    const activity = ticketActivity(text);
+    const activity = problem ? null : ticketActivity(text);
     if (activity) {
       try {
         onActivity(activity);
@@ -538,13 +571,18 @@ export async function executeTicketAgent({
     if (!match) {
       return;
     }
+    resultFrames += 1;
+    if (resultFrames > 1) {
+      onInvalidResult(false);
+      stop("The executor emitted multiple ticket outcomes; no ambiguous result was accepted.");
+      return;
+    }
     try {
-      if (outcome) {
-        throw new Error("Multiple ticket outcomes were emitted.");
-      }
       outcome = ticketOutcome(JSON.parse(match[1]));
     } catch {
-      stop("The executor emitted an invalid or ambiguous ticket outcome.");
+      rejectedReport = true;
+      onInvalidResult(true);
+      stop("The executor emitted an invalid ticket report; no fix or successful validation is confirmed by that report.");
     }
   };
   const refresh = () => {
@@ -573,7 +611,7 @@ export async function executeTicketAgent({
         if (/Denied, no one to approve|Permission denied because no interactive user response/iu.test(text)) {
           stop("Runtime permission was denied. Review the exact tool or folder restriction; no additional access was granted.");
         }
-        if (problem) { return; }
+        if (problem && !rejectedReport) { return; }
         buffers[stream] += text;
         let newline;
         while ((newline = buffers[stream].indexOf("\n")) >= 0) {

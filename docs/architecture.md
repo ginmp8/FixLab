@@ -64,6 +64,15 @@ acknowledgements without silently rerunning interrupted work. This explicitly
 approved local session is separate from dashboard jobs and normal per-executor
 tool consent. Setup only supplies defaults; it never starts a watcher.
 
+If an executor emits one malformed final report, the watcher first verifies
+termination and releases its executor lease, then requests one reporting-only
+correction in the same runtime session using validation-only mode. The correction
+must use retained evidence without tools, repeated checks, source edits or new
+publication. The normal bounded result contract, version comparison and PR
+verification still apply. Multiple result frames, cancellation or unverified
+termination never trigger this correction. A second invalid report remains
+blocked; completed journal attempts are not replayed.
+
 New attempts fetch the configured target into a private per-ticket ref without
 updating the watcher's branch, working files or shared remote-tracking refs.
 Owned worktree receipts accept that exact commit and reject a changed baseline
