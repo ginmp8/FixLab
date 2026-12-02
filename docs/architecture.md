@@ -13,6 +13,9 @@ access check report ADO metadata access separately from application readiness.
 Discovery follows only explicitly configured ADO projects with bounded linked
 items/comments and attachment metadata. It reuses the bounded authenticated
 intake transport without retries, redirects, write APIs or retained credentials.
+ADO intake builds work-item links from the requested organization/project
+identity rather than server HTML aliases, so project-GUID links do not replace
+reviewed project names when evidence readers enforce their allowlists.
 Scanner helpers are contained source/hash-verified discovery entries, never
 automatically executed or considered proof of read-only enforcement/access.
 Dashboards and binary attachments remain unread; missing scanner evidence

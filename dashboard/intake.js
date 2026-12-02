@@ -635,15 +635,9 @@ export function createAzureDevOpsLoader({
     ]);
     const commentResponse = commentResult.response;
     const fields = item?.fields ?? {};
-    const fallbackWebUrl =
+    const webUrl =
       `https://dev.azure.com/${encodeURIComponent(target.organization)}/` +
       `${encodeURIComponent(target.project)}/_workitems/edit/${target.id}`;
-    const linkedWebUrl = item?._links?.html?.href;
-    const webUrl =
-      typeof linkedWebUrl === "string" &&
-      /^https:\/\/dev\.azure\.com\//i.test(linkedWebUrl)
-        ? linkedWebUrl
-        : fallbackWebUrl;
     return {
       id: Number(fields["System.Id"] ?? item.id ?? target.id),
       revision: Number.isSafeInteger(item.rev) && item.rev > 0 ? item.rev : null,

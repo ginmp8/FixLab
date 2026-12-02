@@ -3194,7 +3194,7 @@ test("Azure DevOps loader returns safe fields without exposing tokens", async ()
         },
         _links: {
           html: {
-            href: "https://dev.azure.com/profile-org/Profile%20Project/_workitems/edit/42"
+            href: "https://dev.azure.com/profile-org/12345678-1234-1234-1234-123456789abc/_workitems/edit/42"
           }
         }
       };
@@ -3216,6 +3216,7 @@ test("Azure DevOps loader returns safe fields without exposing tokens", async ()
   assert.equal(item.description, "Save & continue fails.");
   assert.equal(item.reproduction, "- Open");
   assert.equal(item.acceptanceCriteria, "Save succeeds.");
+  assert.equal(item.webUrl, "https://dev.azure.com/profile-org/Profile%20Project/_workitems/edit/42");
   assert.deepEqual(item.comments, [
     {
       author: "Reviewer",
