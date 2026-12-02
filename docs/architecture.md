@@ -64,6 +64,16 @@ acknowledgements without silently rerunning interrupted work. This explicitly
 approved local session is separate from dashboard jobs and normal per-executor
 tool consent. Setup only supplies defaults; it never starts a watcher.
 
+New readable attempts review at most 20 explicitly linked PRs in the configured
+repository before execution. Canonical URLs, state, title and target branch are
+retained in private history and bounded metadata is supplied as untrusted context
+for reconciling existing work. Non-trace comments use a concise format: finding,
+up to two verified PR links (active first), target mismatch, validation and next
+action. Full reports and version evidence remain in Watcher jobs. Trace feedback
+and pending historical deliveries retain their existing formats and fingerprints.
+An active or completed PR is never treated as proof of deployment or scanner
+clearance, and this read grants no authority to edit, retarget or merge it.
+
 If an executor emits one malformed final report, the watcher first verifies
 termination and releases its executor lease, then requests one reporting-only
 correction in the same runtime session using validation-only mode. The correction

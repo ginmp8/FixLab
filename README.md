@@ -81,8 +81,10 @@ draft PR or confirmed cause as `Resolved`; this is not merge or deployment.
 Completed investigations offer **Continue in FixLab**: review the refreshed
 ticket and related PRs, confirm the scope, then prepare and submit a normal
 local job. Existing work is preserved; tool/data grants do not transfer.
-Ticket comments use a moderate high-level summary with changes, actual checks
-and a next action; expandable reports retain the technical detail.
+New non-trace ticket comments show only the finding, verified PR links and target
+branches, actual validation and the next action. Technical reports, source
+references and version evidence remain in Watcher jobs. Linked PRs are reviewed
+before execution so existing work and branch mismatches are not omitted.
 New watcher trace feedback also attaches **Rendered trace results**, a local PNG
 grid of telemetry metadata and exact profile-approved API routes or log messages,
 not an Azure Portal screenshot or validation proof. Diagnostic lines refer to the

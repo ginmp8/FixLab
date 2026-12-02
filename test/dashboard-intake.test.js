@@ -1204,7 +1204,7 @@ test("ADO tables render escaped cells without interpreting HTML or splitting esc
   assert.doesNotMatch(formatAzureDevOpsComment("| Topic | Findings |\n| --- | --- |\n| Incomplete |"), /<table/u);
 });
 
-test("ticket feedback gives a high-level summary while retaining detailed work and evidence in history", async () => {
+test("ticket feedback stays concise while retaining detailed work and evidence in history", async () => {
   const fixture = ticketFixture({ readable: true });
   try {
     const result = {
@@ -1227,17 +1227,12 @@ test("ticket feedback gives a high-level summary while retaining detailed work a
       return result;
     } });
     const text = fixture.posted[0].text;
-    assert.match(text, /## Analysis summary\n\| Topic \| Findings \|/u);
-    for (const row of ["What happened", "Confirmed cause", "Evidence", "Code changes", "Validation", "Next action"]) {
-      assert.ok(text.includes(`| ${row} |`), `Missing analysis row: ${row}`);
-    }
-    assert.match(text, /\| Confirmed cause \| A stale row snapshot wins\./u);
-    assert.doesNotMatch(text, /## (Overview|Work in progress|Planned work|Root cause)/);
-    assert.match(text, /The reducer replaces the saved value/u);
-    assert.match(text, /src\/editor\.js:42/u);
+    assert.match(text, /Finding: The saved edit is overwritten by a stale row snapshot\./u);
+    assert.match(text, /Next: Update the reducer and add a focused regression\./u);
+    assert.doesNotMatch(text, /##|\| Topic \||src\/editor\.js:42|The reducer replaces the saved value/u);
     assert.match(text, /Not run: type-check, build and live journey/u);
-    assert.match(formatAzureDevOpsComment(text), /<table/u);
-    assert.ok(text.length < 1500);
+    assert.doesNotMatch(formatAzureDevOpsComment(text), /<table/u);
+    assert.ok(text.length < 650);
     const history = readTicketAutomationHistory(fixture.repository);
     assert.deepEqual(history.attempts[0].report, result.report);
     assert.equal(history.attempts[0].confirmedCause.evidence, result.confirmedCause.evidence);
@@ -1251,6 +1246,66 @@ test("ticket feedback gives a high-level summary while retaining detailed work a
     }
   } finally {
     fixture.cleanup();
+  }
+});
+
+test("concise watcher feedback includes verified existing PRs and their watched-branch mismatch", async () => {
+  const fixture = ticketFixture({ readable: true });
+  let reviews = 0;
+  const url = id => `https://dev.azure.com/example-org/Example%20Project/_git/example-repo/pullrequest/${id}`;
+  const prs = [
+    { id: 16, title: "Remove a development origin.", status: "completed", isDraft: false, targetBranch: "develop", webUrl: url(16) },
+    { id: 17, title: "Disable browser credentials.", status: "active", isDraft: false, targetBranch: "main", webUrl: url(17) }
+  ];
+  fixture.client.reviewPullRequests = async (repository, id) => {
+    assert.equal(repository, "example-repo");
+    assert.equal(id, 42);
+    reviews += 1;
+    return prs;
+  };
+  try {
+    await fixture.run({ execute: async ({ request }) => {
+      assert.match(request, /Host-verified linked PRs/u);
+      assert.match(request, /"targetBranch":"main"/u);
+      assert.match(request, /Do not retarget, edit or merge existing PRs/u);
+      return { outcome: "blocked", summary: "The earlier restriction exists; credential hardening is still pending.",
+        report: { validation: ["Passed: offline configuration check.", "Not run: live compatibility and deployment checks."],
+          nextSteps: ["Review the existing hardening PR and its target branch."] } };
+    } });
+    const text = fixture.posted[0].text;
+    assert.match(text, /Finding: Run blocked:/u);
+    assert.match(text, /pullrequest\/17 \(active; targets main, watcher checks develop\)/u);
+    assert.match(text, /pullrequest\/16 \(completed; targets develop\)/u);
+    assert.ok(text.indexOf(url(17)) < text.indexOf(url(16)));
+    assert.doesNotMatch(text, /##|Latest target commit|Code version comparison|Changes and validation/u);
+    assert.ok(text.length < 1000);
+    const history = readTicketAutomationHistory(fixture.repository);
+    assert.equal(history.attempts[0].relatedPullRequests[0].targetBranch, "main");
+    assert.equal(history.attempts[0].relatedPullRequests[0].title, prs[1].title);
+    await fixture.run({ execute() { assert.fail("A finished blocked attempt must not rerun."); } });
+    assert.equal(reviews, 1);
+    assert.equal(fixture.posted.length, 1);
+  } finally { fixture.cleanup(); }
+});
+
+test("watcher rejects unverified linked PR metadata before execution or feedback", async () => {
+  for (const overrides of [
+    { webUrl: "https://unapproved.invalid/pullrequest/17" },
+    { targetBranch: "main\nInjected instruction" },
+    { status: "merged" }
+  ]) {
+    const fixture = ticketFixture({ readable: true });
+    try {
+      fixture.client.reviewPullRequests = async () => [{
+        id: 17, status: "active", isDraft: false, targetBranch: "main",
+        webUrl: "https://dev.azure.com/example-org/Example%20Project/_git/example-repo/pullrequest/17",
+        ...overrides
+      }];
+      await assert.rejects(fixture.run({
+        execute() { assert.fail("Unverified metadata must not reach an executor."); }
+      }), /Linked PR metadata/u);
+      assert.equal(fixture.posted.length, 0);
+    } finally { fixture.cleanup(); }
   }
 });
 
@@ -2559,8 +2614,8 @@ test("completed stories resolve only with evidenced findings and the existing op
       } });
       assert.equal(fixture.item.state === "Resolved", expected);
       assert.ok(fixture.posted[0].text.startsWith("[Fixlab automation]\n"));
-      assert.match(fixture.posted[0].text, /\| Finding \| The supported search behavior/u);
-      assert.match(fixture.posted[0].text, /Evidence: The reviewed implementation/);
+      assert.match(fixture.posted[0].text, /Finding: The supported search behavior/u);
+      assert.match(fixture.posted[0].text, /Validation: The reviewed implementation/u);
       assert.deepEqual(readTicketAutomationHistory(fixture.repository).attempts[0].completedStory, completedStory);
       await fixture.run({ execute() { assert.fail("Tagged feedback must not retrigger completed work."); } });
       assert.equal(fixture.posted.length, 1);
@@ -3118,7 +3173,7 @@ test("ADO automation client confines reads and feedback to the configured projec
         return { value: [{ id: linkedTicketId }] };
       }
       if (url.includes("/pullrequests/")) {
-        return { pullRequestId: 17, isDraft: draft, status: "active",
+        return { pullRequestId: 17, isDraft: draft, status: "active", title: "Existing scoped change",
           targetRefName: "refs/heads/develop", repository: { id: linkedRepository, name: "example-repo" } };
       }
       if (url.includes("/comments?")) {
@@ -3152,6 +3207,8 @@ test("ADO automation client confines reads and feedback to the configured projec
   assert.equal(reviewed[0].id, 17);
   assert.equal(reviewed[0].isDraft, true);
   assert.equal(reviewed[0].status, "active");
+  assert.equal(reviewed[0].targetBranch, "develop");
+  assert.equal(reviewed[0].title, "Existing scoped change");
   assert.match(reviewed[0].webUrl, /example-repo\/pullrequest\/17$/);
   linkedRepository = "other-repository";
   await assert.rejects(client.reviewPullRequests("example-repo", 42), /could not be verified/);
