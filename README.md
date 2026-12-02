@@ -48,6 +48,15 @@ See [shared setup](docs/repository-onboarding.md#reusing-one-checkout-for-sequen
 
 ## What you can do
 
+For S360/Hercules and similar security findings, optional
+[security-evidence onboarding](docs/repository-onboarding.md#optional-security-finding-evidence)
+configures each repository's approved linked-ticket sources, artifact mappings
+and reviewed scanner helper. `fixlab security-evidence` reports missing access
+or configuration separately from application readiness. It never grants
+permissions, executes a scanner helper or starts a watcher during setup.
+An optional private Agency profile can supply internal remediation plugins
+without bundling their code, endpoints or credentials in FixLab.
+
 | Workflow | Outcome |
 | --- | --- |
 | Fix a bug or small enhancement | Scoped changes, validation evidence, and an authorized pull request |

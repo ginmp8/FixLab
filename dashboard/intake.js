@@ -377,7 +377,7 @@ function workItemText(value, maximumLength) {
   return sanitizeAzureDevOpsHtml(value).slice(0, maximumLength);
 }
 
-function defaultTokenProvider() {
+export function azureDevOpsToken() {
   const result = spawnSync(
     "az",
     [
@@ -393,7 +393,9 @@ function defaultTokenProvider() {
     {
       encoding: "utf8",
       shell: process.platform === "win32",
-      windowsHide: true
+      windowsHide: true,
+      timeout: 30000,
+      maxBuffer: 65536
     }
   );
   const token = result.status === 0 ? result.stdout.trim() : "";
@@ -405,7 +407,7 @@ function defaultTokenProvider() {
   return token;
 }
 
-function defaultRequestJson(url, token, { method = "GET", body, contentType = "application/json" } = {}) {
+export function azureDevOpsRequestJson(url, token, { method = "GET", body, contentType = "application/json" } = {}) {
   return new Promise((resolveRequest, reject) => {
     const payload = body === undefined ? undefined :
       Buffer.isBuffer(body) && contentType === "application/octet-stream" ? body : JSON.stringify(body);
@@ -440,9 +442,9 @@ function defaultRequestJson(url, token, { method = "GET", body, contentType = "a
           const text = Buffer.concat(chunks).toString("utf8");
           if (response.statusCode < 200 || response.statusCode >= 300) {
             reject(
-              new Error(
+              Object.assign(new Error(
                 `Azure DevOps returned HTTP ${response.statusCode}. Verify the work item and your access.`
-              )
+              ), { httpStatus: response.statusCode })
             );
             return;
           }
@@ -607,8 +609,8 @@ function downloadedImageName(workItemId, candidate, mimeType, index) {
 }
 
 export function createAzureDevOpsLoader({
-  tokenProvider = defaultTokenProvider,
-  requestJson = defaultRequestJson,
+  tokenProvider = azureDevOpsToken,
+  requestJson = azureDevOpsRequestJson,
   requestBuffer = defaultRequestBuffer
 } = {}) {
   async function loadTarget(target, token) {
@@ -788,7 +790,7 @@ export function loadRepositoryProfile(repository) {
 }
 
 export function createAzureDevOpsTicketClient({
-  profile, tokenProvider = defaultTokenProvider, requestJson = defaultRequestJson
+  profile, tokenProvider = azureDevOpsToken, requestJson = azureDevOpsRequestJson
 }) {
   const target = parseAzureDevOpsWorkItem("1", profile);
   const base = `https://dev.azure.com/${encodeURIComponent(target.organization)}/${encodeURIComponent(target.project)}/_apis`;

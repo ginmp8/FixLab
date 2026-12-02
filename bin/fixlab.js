@@ -67,6 +67,7 @@ import { issuePlanConfiguration, issuePlanContext, runIssuePlanCommand, SOURCE_G
 import { runSessionRecoveryCommand } from "../dashboard/session-recovery.js";
 import { createExecutorLease } from "../dashboard/executor-lease.js";
 import { restoreJobWorktree } from "../dashboard/job-worktree.js";
+import { discoverSecurityEvidence, securityEvidenceReadiness, securityRemediationProfile, SECURITY_EVIDENCE_GUIDANCE } from "../dashboard/security-evidence.js";
 
 const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const profileRelativePath = join(
@@ -106,7 +107,8 @@ function printUsage() {
 
 Usage:
   fixlab <repository> [--runtime <agency|copilot>] [--model <model>]
-  fixlab onboard [repository] [--from <source-checkout> | --reuse-setup] [--yes] [--authenticate] [--start-dashboard] [--runtime <agency|copilot>] [--model <model>]
+  fixlab onboard [repository] [--from <source-checkout> | --reuse-setup] [--yes] [--authenticate] [--check-security-access] [--start-dashboard] [--runtime <agency|copilot>] [--model <model>]
+  fixlab security-evidence [repository] [--check-access | --work-item <ADO-URL>]
   fixlab init [repository]
   fixlab notifications [repository] [--yes]
   fixlab prepare [repository] [--application=frontend|backend|browser] [--yes]
@@ -135,6 +137,8 @@ Commands:
   <repository>
             Open an interactive FixLab shell for setup, fixes, and validation.
   onboard   Run the plan-first repository onboarding workflow.
+  security-evidence
+            Report optional scanner readiness or discover approved linked findings.
   watch     Review or run tagged ADO ticket-to-draft-PR or Discussion automation.
   init      Add the FixLab repository profile template.
   notifications
@@ -1152,6 +1156,7 @@ function launch(repository, request, runtime, targetEnvironment = "", model = ""
   }
 
   const guidance = [
+    SECURITY_EVIDENCE_GUIDANCE,
     ...(analysisEvidence.length ? [analysisEvidenceContext(analysisEvidence)] : []),
     issuePlanContext(issuePlans),
     ...(analysisEvidence.length || issuePlans.traces.length ? [SOURCE_GUIDED_ANALYSIS] : []),
@@ -1236,13 +1241,17 @@ function launch(repository, request, runtime, targetEnvironment = "", model = ""
         })
       : buildAgencyInvocation({
           packageRoot,
+          profile,
           prompt,
           sessionId: randomUUID(),
           additionalDirs: linkedDependencyDirectories(repository)
         })
     : {
         args: [
-          ...(runtime === "agency" ? ["copilot"] : []),
+          ...(runtime === "agency" ? [
+            "copilot",
+            ...(securityRemediationProfile(profile) ? ["--profile", securityRemediationProfile(profile)] : [])
+          ] : []),
           "--plugin-dir",
           packageRoot,
           "--agent",
@@ -1654,10 +1663,15 @@ function parseOnboardArguments(args) {
   let authenticateBrowser = false;
   let startDashboard = false;
   let reuseSetup = false;
+  let checkSecurityAccess = false;
   for (let index = 0; index < runtimeArguments.args.length; index += 1) {
     const argument = runtimeArguments.args[index];
     if (argument === "--reuse-setup") {
       reuseSetup = true;
+      continue;
+    }
+    if (argument === "--check-security-access") {
+      checkSecurityAccess = true;
       continue;
     }
     if (argument === "--from") {
@@ -1696,6 +1710,7 @@ function parseOnboardArguments(args) {
     model: runtimeArguments.model,
     source,
     reuseSetup,
+    checkSecurityAccess,
     approved,
     authenticateBrowser,
     startDashboard
@@ -1708,6 +1723,7 @@ async function onboard({
   model,
   source,
   reuseSetup,
+  checkSecurityAccess,
   approved,
   authenticateBrowser,
   startDashboard
@@ -1776,6 +1792,18 @@ async function onboard({
   if (error) {
     console.error(`Cannot onboard repository because ${error}.`);
     return 1;
+  }
+  console.log("Optional security evidence readiness (separate from application setup):");
+  try {
+    console.log(JSON.stringify(await securityEvidenceReadiness(repository, profile, {
+      checkAccess: approved && checkSecurityAccess
+    }), null, 2));
+  } catch (securityError) {
+    console.error(`Optional security evidence is blocked: ${securityError.message}`);
+  }
+  console.log("Configure analysis.securityEvidence; use fixlab security-evidence for its separate readiness report. No scanner helper is executed automatically.");
+  if (checkSecurityAccess && !approved) {
+    console.log("Security access was not checked. Review the plan before adding --yes --check-security-access.");
   }
   const configurationErrors = browserConfigurationErrors(profile, repository);
   if (configurationErrors.length) {
@@ -1850,9 +1878,40 @@ async function onboard({
 
   console.log("");
   console.log("FixLab onboarding is ready.");
+  console.log("Optional security evidence retains the separate readiness/blocker report above; application readiness does not establish scanner access.");
   console.log("Start the dashboard with:");
   console.log(`  fixlab dashboard "${repository}" --runtime ${runtime}${model ? ` --model ${model}` : ""}`);
   return 0;
+}
+
+async function securityEvidence(args) {
+  let repositoryArgument;
+  let workItem;
+  let checkAccess = false;
+  for (let index = 0; index < args.length; index += 1) {
+    const argument = args[index];
+    if (argument === "--check-access" && !checkAccess) {
+      checkAccess = true;
+    } else if (argument === "--work-item" && workItem === undefined && args[index + 1] &&
+        !args[index + 1].startsWith("-")) {
+      workItem = args[++index];
+    } else if (!argument.startsWith("-") && repositoryArgument === undefined) {
+      repositoryArgument = argument;
+    } else {
+      throw new Error("Usage: fixlab security-evidence [repository] [--check-access | --work-item <ADO-URL>]");
+    }
+  }
+  if (checkAccess && workItem !== undefined) {
+    throw new Error("Choose --check-access or --work-item, not both.");
+  }
+  const repository = resolveRepository(repositoryArgument);
+  const { profile, error } = loadProfile(repository);
+  if (error) { throw new Error(error); }
+  const report = workItem === undefined
+    ? await securityEvidenceReadiness(repository, profile, { checkAccess })
+    : await discoverSecurityEvidence(repository, profile, workItem);
+  console.log(JSON.stringify(report, null, 2));
+  return report.status === "disabled" ? 0 : 2;
 }
 
 function openBrowser(url) {
@@ -2195,6 +2254,9 @@ async function main(args) {
       return 1;
     }
     return onboard(parsed);
+  }
+  if (command === "security-evidence") {
+    return securityEvidence(rest);
   }
 
   if (command === "setup-queries") {

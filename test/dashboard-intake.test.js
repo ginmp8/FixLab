@@ -38,6 +38,7 @@ import { PR_TEAM_REVIEW_GUIDANCE } from "../dashboard/workflow-policy.js";
 import { ANALYSIS_EVIDENCE_GUIDANCE, analysisEvidenceContext, configuredAnalysisEvidence } from "../dashboard/analysis-evidence.js";
 import { issuePlanConfiguration } from "../dashboard/issue-plans.js";
 import { renderTraceImage } from "../dashboard/trace-image.js";
+import { configuredSecurityEvidence, discoverSecurityEvidence, securityEvidenceReadiness } from "../dashboard/security-evidence.js";
 
 const png = Buffer.from([
   0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a
@@ -577,6 +578,191 @@ test("version phases merge only compatible bounded trace evidence and preserve t
       assert.equal(result.traceEvidence.omittedDiagnostics, 5);
     }
   }
+});
+
+function securityFixture() {
+  const fixture = ticketFixture();
+  fixture.profile.analysis = { securityEvidence: {
+    enabled: true,
+    azureDevOpsProjects: [
+      { organization: "example-org", project: "Example Project" },
+      { organization: "security-org", project: "Security Findings" }
+    ],
+    artifactMappings: [{ component: "runtime", paths: ["package-lock.json"] }]
+  } };
+  writeFileSync(join(fixture.repository, "package-lock.json"), "{}");
+  return fixture;
+}
+
+test("security evidence is opt-in, plans offline and validates source scopes, paths and scanner hashes", async () => {
+  const fixture = securityFixture();
+  try {
+    const neverRead = { tokenProvider() { assert.fail("Planning must not authenticate."); } };
+    assert.equal((await securityEvidenceReadiness(fixture.repository, {}, neverRead)).status, "disabled");
+    const plan = await securityEvidenceReadiness(fixture.repository, fixture.profile, neverRead);
+    assert.equal(plan.status, "incomplete");
+    assert.deepEqual(plan.sources.map(source => source.status), ["not-checked", "not-checked"]);
+    assert.equal(plan.scanner.status, "not-configured");
+    assert.equal(plan.ordinaryBugOnboardingBlocked, false);
+    assert.equal(plan.artifactMappings[0].pathsPresent, true);
+    const configured = fixture.profile.analysis.securityEvidence;
+    configured.remediation = { agencyProfile: "private-security" };
+    const privatePlan = await securityEvidenceReadiness(fixture.repository, fixture.profile, neverRead);
+    assert.equal(privatePlan.remediation.agencyProfile, "private-security");
+    assert.equal(privatePlan.remediation.status, "configured-not-checked");
+    assert.equal(privatePlan.remediation.runtime, "agency");
+    for (const change of [
+      value => { value.azureDevOpsProjects[0].organization = "evil/redirect"; },
+      value => { value.azureDevOpsProjects.push(value.azureDevOpsProjects[0]); },
+      value => { value.artifactMappings[0].paths = ["../outside"]; },
+      value => { value.artifactMappings[0].paths = [".auth/state.json"]; },
+      value => { value.enabled = "true"; },
+      value => { value.remediation.agencyProfile = "--allow-all"; }
+    ]) {
+      const invalid = structuredClone(configured);
+      change(invalid);
+      assert.throws(() => configuredSecurityEvidence(fixture.repository, {
+        analysis: { securityEvidence: invalid }
+      }));
+    }
+    const source = 'throw new Error("Onboarding must not execute a scanner helper.");';
+    writeFileSync(join(fixture.repository, "scanner.mjs"), source);
+    configured.scanner = { helper: "scanner.mjs", helperSha256: createHash("sha256").update(source).digest("hex") };
+    assert.equal((await securityEvidenceReadiness(fixture.repository, fixture.profile, neverRead)).scanner.status,
+      "configured-not-checked");
+    writeFileSync(join(fixture.repository, "scanner.mjs"), source + "\n");
+    assert.throws(() => configuredSecurityEvidence(fixture.repository, fixture.profile), /changed/);
+  } finally { fixture.cleanup(); }
+});
+
+test("security readiness checks only approved project metadata and preserves denial without retries or credentials", async () => {
+  const fixture = securityFixture();
+  try {
+    let tokens = 0;
+    const calls = [];
+    const result = await securityEvidenceReadiness(fixture.repository, fixture.profile, {
+      checkAccess: true,
+      tokenProvider: () => { tokens += 1; return "private-token"; },
+      requestJson: async (url, token) => {
+        assert.equal(token, "private-token");
+        calls.push(url);
+        assert.match(url, /^https:\/\/dev\.azure\.com\/(?:example-org|security-org)\/_apis\/projects\//u);
+        if (url.includes("/security-org/")) {
+          throw Object.assign(new Error("private-denial"), { httpStatus: 403 });
+        }
+        return { name: "Example Project" };
+      }
+    });
+    assert.equal(tokens, 1);
+    assert.equal(calls.length, 2);
+    assert.deepEqual(result.sources.map(source => source.status), ["ready", "access-required"]);
+    assert.equal(result.sources[1].httpStatus, 403);
+    assert.equal(result.scanner.status, "not-configured");
+    assert.doesNotMatch(JSON.stringify(result), /private-token|private-denial/u);
+    let authentications = 0;
+    const expired = await securityEvidenceReadiness(fixture.repository, fixture.profile, {
+      checkAccess: true,
+      tokenProvider() { authentications += 1; throw new Error("private-auth-failure"); },
+      requestJson() { assert.fail("Missing authentication must not send requests."); }
+    });
+    assert.equal(authentications, 1);
+    assert.ok(expired.sources.every(source => source.status === "access-required"));
+  } finally { fixture.cleanup(); }
+});
+
+test("security discovery follows approved finding links but never downloads dashboards or binary attachments", async () => {
+  const fixture = securityFixture();
+  try {
+    const calls = [];
+    const result = await discoverSecurityEvidence(fixture.repository, fixture.profile,
+      "https://dev.azure.com/example-org/Example%20Project/_workitems/edit/42", {
+        tokenProvider: () => "private-token",
+        requestJson: async url => {
+          calls.push(url);
+          assert.equal(new URL(url).hostname, "dev.azure.com");
+          if (url.includes("/comments?")) {
+            return { comments: [{ text: "[FixLab automation old] https://dev.azure.com/example-org/Example%20Project/_workitems/edit/99" }] };
+          }
+          return url.includes("/example-org/")
+            ? { id: 42, fields: { "System.TeamProject": "Example Project", "System.Title": "Security finding", "System.Description":
+              '<a href="https://dev.azure.com/security-org/Security%20Findings/_workitems/edit/43">source</a> AccessKey=private-key' },
+            relations: [{ rel: "AttachedFile", attributes: { name: "scanner.xlsx" }, url: "https://unapproved.example/file" }] }
+            : { id: 43, fields: { "System.TeamProject": "Security Findings", "System.Description":
+              '<a href="https://dataexplorer.azure.com/dashboards/11111111-1111-4111-8111-111111111111?p-VulnId=v-22222222-2222-4222-8222-222222222222">scanner</a>' } };
+        }
+      });
+    assert.equal(calls.length, 4);
+    assert.deepEqual(result.items.map(item => item.id), [42, 43]);
+    assert.equal(result.items[0].attachments[0].status, "not-read");
+    assert.equal(result.references[0].vulnerabilityId, "v-22222222-2222-4222-8222-222222222222");
+    assert.equal(result.references[0].status, "not-read");
+    assert.equal(result.referencesTruncated, false);
+    assert.equal(result.evidenceStatus, "assessment-required");
+    assert.doesNotMatch(JSON.stringify(result), /private-key|private-token/u);
+  } finally { fixture.cleanup(); }
+});
+
+test("security discovery rejects unauthorized scope before authentication and reports bounded incomplete evidence", async () => {
+  const fixture = securityFixture();
+  const root = "https://dev.azure.com/example-org/Example%20Project/_workitems/edit/";
+  try {
+    for (const url of [
+      "https://unapproved.example/42", root.replace("https:", "http:") + "42",
+      root.replace("example-org", "other-org") + "42",
+      root.replace("dev.azure.com", "user@dev.azure.com") + "42",
+      root.replace("dev.azure.com", "dev.azure.com:444") + "42"
+    ]) {
+      await assert.rejects(discoverSecurityEvidence(fixture.repository, fixture.profile, url, {
+        tokenProvider() { assert.fail("Out-of-scope input must not authenticate."); }
+      }));
+    }
+    let calls = 0;
+    const result = await discoverSecurityEvidence(fixture.repository, fixture.profile, root + "42", {
+      tokenProvider: () => "private-token",
+      requestJson: async url => {
+        calls += 1;
+        if (url.includes("/comments?")) { return { comments: [], continuationToken: "more" }; }
+        const id = Number(/workitems\/(\d+)/u.exec(url)[1]);
+        return { id, fields: { "System.TeamProject": "Example Project", "System.Description": id === 42
+          ? [43, 44, 45, 46].map(next => `${root}${next}`).join(" ") + " " +
+            Array.from({ length: 21 }, (_, index) =>
+              `https://dataexplorer.azure.com/dashboards/11111111-1111-4111-8111-${String(index).padStart(12, "0")}`)
+              .join(" ") + " " + "x".repeat(5000)
+          : root + "42" } };
+      }
+    });
+    assert.equal(calls, 8);
+    assert.equal(result.items.length, 4);
+    assert.equal(result.discoveryTruncated, true);
+    assert.equal(result.references.length, 20);
+    assert.equal(result.referencesTruncated, true);
+    assert.equal(result.items[0].description.truncated, true);
+    assert.ok(result.items.every(item => item.commentsTruncated));
+    const denied = await discoverSecurityEvidence(fixture.repository, fixture.profile, root + "42", {
+      tokenProvider: () => "private-token",
+      requestJson: async url => {
+        if (url.includes("/comments?")) { throw Object.assign(new Error("private-body"), { httpStatus: 403 }); }
+        return { id: 42, fields: { "System.TeamProject": "Example Project" } };
+      }
+    });
+    assert.equal(denied.items[0].status, "partial");
+    assert.equal(denied.items[0].commentsHttpStatus, 403);
+    for (const project of [undefined, "Unapproved Project"]) {
+      let requests = 0;
+      await assert.rejects(discoverSecurityEvidence(fixture.repository, fixture.profile, root + "42", {
+        tokenProvider: () => "private-token",
+        requestJson() {
+          requests += 1;
+          return { id: 42, fields: { "System.TeamProject": project } };
+        }
+      }), /response identity or schema/u);
+      assert.equal(requests, 1, "Do not read comments or linked content from a mismatched project.");
+    }
+    await assert.rejects(discoverSecurityEvidence(fixture.repository, fixture.profile, root + "42", {
+      tokenProvider: () => "private-token",
+      requestJson() { throw new Error("private-token invalid JSON or transport"); }
+    }), /transport, response size or JSON/u);
+  } finally { fixture.cleanup(); }
 });
 
 test("incident evidence discovers environment-bound source helpers without executing or granting access", () => {

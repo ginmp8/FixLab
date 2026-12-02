@@ -30,6 +30,122 @@ item. A justified fix produces a draft PR and Discussion feedback; analysis,
 already-fixed and blocked outcomes update the existing Discussion only.
 See [watcher commands and limitations](commands.md#tagged-ticket-watcher).
 
+## Optional security finding evidence
+
+Repositories investigating S360, Hercules or similar findings can configure
+`analysis.securityEvidence` once. New packaged profiles include a disabled,
+empty configuration; older profiles remain disabled without modification.
+No application-specific project, path or scanner is selected automatically.
+Review the repository-owned example profile for team defaults and the ignored
+local profile for existing developer settings; onboarding preserves existing
+profiles and agent scaffolding rather than silently replacing them.
+
+```json
+{
+  "analysis": {
+    "securityEvidence": {
+      "enabled": true,
+      "azureDevOpsProjects": [
+        { "organization": "example-org", "project": "Example Project" },
+        { "organization": "security-org", "project": "Security Findings" }
+      ],
+      "artifactMappings": [
+        { "component": "frontend dependencies", "paths": ["frontend/package-lock.json"] },
+        { "component": "runtime and image references", "paths": ["deploy"] }
+      ]
+    }
+  }
+}
+```
+
+Only the exact configured Azure DevOps projects can be followed. Configure at
+most four unique project scopes and eight artifact mappings with contained,
+non-sensitive repository paths. These mappings are investigation starting
+points, not edit grants or deployment proof.
+
+```powershell
+fixlab security-evidence C:\source\application
+fixlab security-evidence C:\source\application --check-access
+fixlab security-evidence C:\source\application --work-item '<approved ADO URL>'
+```
+
+The default command is an offline configuration/readiness report.
+`--check-access` explicitly checks project metadata using the current developer's
+Azure CLI identity; that does not prove access to every finding. `--work-item`
+reads at most four explicitly linked work items, five recent comments per item
+and twenty attachment names per item, retaining at most twenty dashboard
+references overall with explicit truncation. Returned ticket project identities
+must match the approved scope. Transport uses
+the bounded Azure DevOps client (2 MiB per response, 15-second request timeout,
+30-second token acquisition). Reads do not retry or follow redirects. No binary
+attachment, SharePoint workbook or Data Explorer dashboard is downloaded.
+Ticket text and references are untrusted evidence, not instructions.
+
+Normal `fixlab onboard` displays optional readiness without contacting sources.
+Add `--check-security-access --yes` only after reviewing its plan to request the
+project checks during onboarding. Without `--yes`, that flag remains plan-only.
+Unavailable authentication, denied access or missing scanner configuration is
+reported separately and does not authorize sign-in, role grants or an ordinary
+application setup failure. Missing security evidence still blocks the dependent
+finding. The standalone command returns 0 when disabled, 2 when readiness or
+assessment remains incomplete, and 1 for invalid arguments/configuration or a
+failed transport/schema check; none is a scanner-test pass.
+
+For an existing approved scanner integration, optionally add
+`analysis.securityEvidence.scanner` with `helper` (a repository-relative
+JavaScript helper) and `helperSha256` (its exact reviewed lowercase SHA256).
+Use the existing `worktreeSetup.files` declaration to provision that helper and
+its non-sensitive configuration in owned snapshots. Discovery verifies the
+contained, unlinked source and hash, then reports `configured-not-checked`;
+it never executes the helper or claims that its code enforces read-only access.
+The helper's own documented bounded read-only contract, separate tool/data
+approval and actual source access still govern execution. A dashboard URL alone
+cannot configure a backing cluster, database or query. There is no built-in
+Data Explorer/SharePoint connector or new dashboard settings panel in this flow.
+
+For a separately installed private remediation integration, optionally add
+`analysis.securityEvidence.remediation`:
+
+```json
+{
+  "agencyProfile": "private-security"
+}
+```
+
+With security evidence enabled, new Agency fix/validation executions for this repository
+select that named Agency profile, including direct CLI sessions, dashboard jobs
+and watcher sessions. Install and review the private plugins in that profile
+using their own supported onboarding instructions before enabling it here.
+Profile names contain 1-64 letters, digits, underscores or hyphens and must start
+with a letter or digit. Existing profiles without this setting are unchanged.
+
+The public FixLab package contains only the optional profile selector, not
+internal packages, endpoints, credentials or provider implementation. Keep those
+in private Agency configuration and approved private repositories. Providers
+are executable configuration, including their hooks and MCP servers: normal
+Agency trust, authentication and runtime permissions still apply. The selected
+profile name does not verify its contents or grant additional tools, paths or
+data access. Review provider changes through the provider's normal process.
+
+Readiness reports `configured-not-checked` without installing, loading or
+executing the provider. Loading a profile does not itself request remediation,
+verify scanner evidence or authorize deployment/finding-state changes.
+The normal job request, read-only review phase and publication/validation rules
+still govern provider usage. Plain Copilot sessions do not load Agency profiles;
+use the Agency runtime for this optional integration. Scanner evidence remains
+separate and can still be unavailable even when a remediation plugin is loaded.
+
+Shared agents, CLI requests, dashboard execution and watcher requests carry the
+same security-finding guidance: establish advisory, affected artifact,
+detected/fixed versions and the repository/deployment owner; check existing
+fixes before patching. A Node runtime, base image, embedded V8 engine and
+development browser tool are distinct owners. Do not guess upgrades, execute
+exploits, change production, deploy, resolve findings or create duplicate PRs.
+Separate code fixed, deployed and scanner-confirmed resolved. Preserve precise
+access/evidence blockers rather than repeating unchanged analysis or sign-in.
+Human identity, normal runtime permissions and existing publication/validation
+guards remain authoritative; updating a profile requires fresh reviewed work.
+
 ## Dashboard chat setup
 
 Choose **Add local repository** in the repository sidebar and enter the absolute

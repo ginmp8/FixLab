@@ -792,6 +792,30 @@ test("Agency executor passes the stable Copilot agent through and keeps long pro
   );
 });
 
+test("private remediation profiles select Agency configuration without granting tools or changing Copilot", () => {
+  const profile = { analysis: { securityEvidence: {
+    enabled: true, remediation: { agencyProfile: "private-security" }
+  } } };
+  const options = { packageRoot, prompt: "Review the configured security finding.", sessionId: randomUUID(), profile };
+  for (const resume of [false, true]) {
+    const invocation = buildAgencyInvocation({ ...options, resume });
+    const index = invocation.args.indexOf("--profile");
+    assert.equal(invocation.args[index + 1], "private-security");
+    assert.ok(index > 0 && index < invocation.args.indexOf("--"));
+    assert.equal(invocation.args.includes("--allow-all-tools"), false);
+    assert.equal(invocation.args.includes("fixlab:fixlab"), true);
+    assert.equal(invocation.input, options.prompt);
+    assert.equal(buildCopilotInvocation({ ...options, resume }).args.includes("--profile"), false);
+  }
+  profile.analysis.securityEvidence.enabled = false;
+  assert.equal(buildAgencyInvocation(options).args.includes("--profile"), false);
+  profile.analysis.securityEvidence.enabled = true;
+  for (const agencyProfile of ["--allow-all", "../other", "private;command", "", null]) {
+    profile.analysis.securityEvidence.remediation.agencyProfile = agencyProfile;
+    assert.throws(() => buildAgencyInvocation(options), /named Agency profile/u);
+  }
+});
+
 test("local browser opener accepts only credential-free loopback URLs", async () => {
   const launches = [];
   const child = new EventEmitter();

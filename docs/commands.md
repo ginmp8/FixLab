@@ -1,5 +1,18 @@
 # FixLab commands
 
+## Security evidence readiness
+
+`fixlab security-evidence [repository]` reports optional
+`analysis.securityEvidence` configuration offline. Add `--check-access` for
+explicit read-only ADO project checks, or `--work-item <ADO-URL>` for bounded
+discovery in the configured project allowlist. These flags are mutually
+exclusive. `fixlab onboard --check-security-access --yes` also requests the
+project checks after setup review; onboarding without approval never connects.
+No scanner helper, binary attachment or dashboard is executed/downloaded.
+Missing optional security evidence is separate from application readiness.
+See [security evidence onboarding](repository-onboarding.md#optional-security-finding-evidence)
+for settings, limits, scanner-helper discovery and exit statuses.
+
 ## Dashboard ownership recovery
 
 `fixlab recover-sessions [repository]` previews obsolete dashboard registrations.

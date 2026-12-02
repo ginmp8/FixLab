@@ -7,6 +7,27 @@ installation and usage guides.
 
 FixLab separates orchestration from repository-specific behavior.
 
+Optional `analysis.securityEvidence` is a product-neutral onboarding contract,
+disabled by default. A standalone readiness command and approved onboarding
+access check report ADO metadata access separately from application readiness.
+Discovery follows only explicitly configured ADO projects with bounded linked
+items/comments and attachment metadata. It reuses the bounded authenticated
+intake transport without retries, redirects, write APIs or retained credentials.
+Scanner helpers are contained source/hash-verified discovery entries, never
+automatically executed or considered proof of read-only enforcement/access.
+Dashboards and binary attachments remain unread; missing scanner evidence
+retains a precise blocker. Shared runtime, watcher and initialized-agent
+instructions distinguish applicability, code fix, deployment and scanner
+clearance without authorizing production changes or speculative upgrades.
+
+An optional repository-owned remediation selector names a separately installed
+private Agency profile. Agency arguments select it before the engine separator
+while retaining the FixLab agent and existing tool-approval mode. Direct CLI,
+dashboard and watcher Agency sessions share this selection; plain Copilot
+execution does not interpret it. Provider code, configuration and authentication
+remain outside the public package. Readiness never loads the provider or treats
+its installation as scanner access, remediation or validation proof.
+
 The dashboard's native Copilot transport uses `@microsoft/copilot-sdk` v2
 and runtime protocol 4. Client startup explicitly selects coding-agent mode
 and a spawned stdio transport; session permissions, managed settings, tools

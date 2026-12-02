@@ -47,6 +47,7 @@ import { componentRetrievalGuidance } from "./affected-surface.js";
 import { apiAuthenticationConfiguration } from "./api-authentication.js";
 import { analysisEvidenceContext, configuredAnalysisEvidence } from "./analysis-evidence.js";
 import { issuePlanConfiguration, issuePlanContext, SOURCE_GUIDED_ANALYSIS } from "./issue-plans.js";
+import { SECURITY_EVIDENCE_GUIDANCE, securityRemediationProfile } from "./security-evidence.js";
 import { createDevWriteApproval, createPpeWriteApproval, createPostBaseApproval, createPostWriteApproval, inspectPostBaseConfiguration, inspectDevApiConfiguration, inspectPpeWriteConfiguration, isOriginWriteApproval, persistentDevApiConfiguration } from "./dev-post.js";
 import { browserConfigurationErrors } from "./repository-setup.js";
 import { applyRepositorySettings, inspectRepositorySettings, localRepository, planRepositorySettings } from "./repository-settings.js";
@@ -1340,6 +1341,7 @@ ${intakeSummary.length ? `Loaded work items: ${JSON.stringify(intakeSummary)}\n`
 Repository requirements:
 - Read .github/fixlab/repository-profile.json and all applicable repository instructions; preserve safety, authentication, environment and process ownership.
 ${COPILOT_EXECUTION_GUIDANCE}
+${SECURITY_EVIDENCE_GUIDANCE}
 ${RUNTIME_RECOVERY_GUIDANCE}
 ${browserDataGuidance}
 ${apiOnly ? API_ONLY_PLAYWRIGHT_GUIDANCE : EXISTING_APPLICATION_GUIDANCE}
@@ -1398,6 +1400,7 @@ Use this concise metadata only to avoid repeated discovery. Verify task-specific
 Repository requirements:
 - Read .github/fixlab/repository-profile.json and all repository-owned instructions before acting.
 ${COPILOT_EXECUTION_GUIDANCE}
+${SECURITY_EVIDENCE_GUIDANCE}
 ${RUNTIME_RECOVERY_GUIDANCE}
 ${browserDataGuidance}
 ${apiOnly ? API_ONLY_PLAYWRIGHT_GUIDANCE : ""}
@@ -2029,6 +2032,7 @@ export function buildAgencyInvocation({
   packageRoot,
   prompt,
   sessionId,
+  profile = {},
   resume = false,
   additionalDirs = [],
   toolApprovalMode = "ask"
@@ -2036,11 +2040,13 @@ export function buildAgencyInvocation({
   if (!sessionId) {
     throw new Error("Agency invocation requires a session ID");
   }
+  const agencyProfile = securityRemediationProfile(profile);
   return {
     args: [
       "copilot",
       "--session-id",
       sessionId,
+      ...(agencyProfile ? ["--profile", agencyProfile] : []),
       "--",
       "--plugin-dir",
       packageRoot,
@@ -2140,6 +2146,7 @@ function createExecutor({ command, packageRoot, buildInvocation, defaultModel = 
     try {
       invocation = buildInvocation({
         packageRoot,
+        ...(command === "agency" ? { profile: loadRepositoryProfile(repository) } : {}),
         prompt,
         sessionId,
         resume,

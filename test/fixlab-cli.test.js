@@ -399,6 +399,84 @@ test("onboard creates a new profile and stops before placeholder setup", () => {
   }
 });
 
+test("private remediation profiles reach interactive Agency launches without affecting plain Copilot", (t) => {
+  const f = querySetupFixture(t);
+  f.profile.analysis.securityEvidence = {
+    enabled: true, azureDevOpsProjects: [], artifactMappings: [],
+    remediation: { agencyProfile: "private-security" }
+  };
+  f.save();
+  for (const runtime of ["agency", "copilot"]) {
+    for (const request of [[], ["--", "Review the configured security finding."]]) {
+      const result = run(["run", f.repository, "--runtime", runtime, ...request], f.repository, f.environment);
+      assert.equal(result.status, 0, result.stderr);
+      const argv = JSON.parse(result.stdout.split(/\r?\n/u)
+        .find(line => line.startsWith("RUNTIME_ARGV:")).slice("RUNTIME_ARGV:".length));
+      assert.equal(argv.includes("--profile"), runtime === "agency");
+      if (runtime === "agency") { assert.equal(argv[argv.indexOf("--profile") + 1], "private-security"); }
+      assert.equal(argv.includes("--allow-all-tools"), false);
+    }
+  }
+});
+
+test("security evidence is discoverable, opt-in and offline during unapproved onboarding", () => {
+  const repository = mkdtempSync(join(tmpdir(), "fixlab-cli-security-"));
+  try {
+    assert.equal(run(["init", repository], repository).status, 0);
+    const profilePath = join(repository, ".github", "fixlab", "repository-profile.json");
+    const profile = JSON.parse(readFileSync(profilePath, "utf8"));
+    assert.equal(profile.analysis.securityEvidence.enabled, false);
+    const disabled = run(["security-evidence", repository], repository);
+    assert.equal(disabled.status, 0, disabled.stderr);
+    assert.equal(JSON.parse(disabled.stdout).status, "disabled");
+    profile.analysis.securityEvidence = {
+      enabled: true,
+      azureDevOpsProjects: [{ organization: "example-org", project: "Example Project" }],
+      artifactMappings: [{ component: "frontend dependencies", paths: ["frontend/package-lock.json"] }]
+    };
+    const profileBytes = JSON.stringify(profile);
+    writeFileSync(profilePath, profileBytes);
+    for (const directory of ["frontend", "backend/src"]) {
+      mkdirSync(join(repository, directory), { recursive: true });
+    }
+    writeFileSync(join(repository, "frontend", "package-lock.json"), "{}");
+    const environment = createPackageManagerShims(repository);
+    const marker = join(repository, "authentication-attempted");
+    const az = join(repository, "bin", process.platform === "win32" ? "az.cmd" : "az");
+    writeFileSync(az, process.platform === "win32"
+      ? `@echo off\r\necho attempted > "${marker}"\r\nexit /b 1\r\n`
+      : `#!/bin/sh\nprintf attempted > '${marker}'\nexit 1\n`);
+    if (process.platform !== "win32") { chmodSync(az, 0o755); }
+    const readiness = run(["security-evidence", repository], repository, environment);
+    assert.equal(readiness.status, 2, readiness.stderr);
+    assert.equal(JSON.parse(readiness.stdout).sources[0].status, "not-checked");
+    assert.equal(JSON.parse(readiness.stdout).scanner.status, "not-configured");
+    const onboarding = run(["onboard", repository, "--check-security-access"], repository, environment);
+    assert.equal(onboarding.status, 0, onboarding.stderr);
+    assert.match(onboarding.stdout, /Security access was not checked/u);
+    assert.match(onboarding.stdout, /separate from application setup/u);
+    assert.equal(existsSync(marker), false);
+    assert.equal(readFileSync(profilePath, "utf8"), profileBytes);
+    const denied = run(["security-evidence", repository, "--work-item",
+      "https://dev.azure.com/unapproved-org/Other/_workitems/edit/42"], repository, environment);
+    assert.equal(denied.status, 1);
+    assert.match(denied.stderr, /allowlist/u);
+    assert.equal(existsSync(marker), false);
+    for (const args of [
+      ["--work-item"], ["--check-access", "--work-item", "https://example.test/42"],
+      ["--unknown"], ["--check-access", "--check-access"]
+    ]) {
+      assert.equal(run(["security-evidence", repository, ...args], repository, environment).status, 1);
+    }
+    assert.match(run(["--help"], repository).stdout, /fixlab security-evidence/u);
+    const checked = run(["security-evidence", repository, "--check-access"], repository, environment);
+    assert.equal(checked.status, 2, checked.stderr);
+    assert.equal(JSON.parse(checked.stdout).sources[0].status, "access-required");
+    assert.equal(existsSync(marker), true);
+    assert.equal(readFileSync(profilePath, "utf8"), profileBytes);
+  } finally { rmSync(repository, { recursive: true, force: true }); }
+});
+
 test("onboard reuses the repository example and plans setup without executing commands", () => {
   const repository = mkdtempSync(join(tmpdir(), "fixlab-cli-"));
 
