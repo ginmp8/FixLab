@@ -69,7 +69,8 @@ two minutes before the CLI-reported Unix expiry. Missing expiry disables reuse;
 HTTP 401 invalidates the retained token without replaying the failed request.
 Token acquisition retries one CLI timeout, distinguishes timeout from sign-in
 failure, and never records token output or raw CLI errors. A long-running watcher
-keeps a failed read-only discovery poll blocked until its next normal interval;
+keeps failed read-only discovery, snapshot-pending and explicitly resumed job
+reads blocked until the next normal interval, with a readable sign-in diagnostic;
 it does not retry an investigation or uncertain write. Single-pass runs still
 fail explicitly. Status is `polling` until the reads finish; `idle` then records
 the checked work-item IDs and completion time, not merely successful startup.

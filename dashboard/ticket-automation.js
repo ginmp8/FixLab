@@ -1361,6 +1361,26 @@ export async function watchTickets({
     state.watcher = { status, message: recordedText(message), updatedAt: new Date().toISOString() };
     save();
   };
+  const blockPollRead = error => {
+    if (signal?.aborted || once ||
+        !["FIXLAB_ADO_TOKEN_TIMEOUT", "FIXLAB_ADO_TOKEN_UNAVAILABLE"].includes(error.code)) {
+      throw error;
+    }
+    const message = error.code === "FIXLAB_ADO_TOKEN_TIMEOUT"
+      ? "Azure CLI sign-in check timed out; ADO access could not be verified."
+      : "Azure CLI could not check ADO access; verify sign-in and organization access.";
+    report("blocked", message);
+    onEvent(`ADO polling is blocked: ${message} No investigation or feedback was started by the failed read. The next scoped poll retries in ${plan.pollSeconds} seconds.`);
+  };
+  const pollPendingTicket = async id => {
+    try {
+      return { status: "ready", item: await client.load(id) };
+    } catch (error) {
+      blockPollRead(error);
+      await wait(plan.pollSeconds * 1000, undefined, { signal });
+      return { status: "blocked" };
+    }
+  };
   const record = (entry, event) => {
     entry.updatedAt = new Date().toISOString();
     entry.details ??= { summary: "", activity: [], checks: [], omittedActivity: 0 };
@@ -1774,7 +1794,9 @@ ${entry.relatedPullRequests.length > 5 ? "Additional linked PRs remain in privat
         await feedback(pending);
       } else if (state.entries.some(entry => entry.status === "snapshot-pending")) {
         const entry = state.entries.find(entry => entry.status === "snapshot-pending");
-        const item = await client.load(entry.id);
+        const polled = await pollPendingTicket(entry.id);
+        if (polled.status === "blocked") { continue; }
+        const item = polled.item;
         if (!eligible(item, plan)) { throw new Error("The snapshot-pending work item is outside the reviewed scope."); }
         await investigate(item, entry);
       } else {
@@ -1783,7 +1805,9 @@ ${entry.relatedPullRequests.length > 5 ? "Additional linked PRs remain in privat
           throw new Error(`Work item ${interrupted.id} has an interrupted execution. Review its branch and PR before retrying; no new investigation will be launched.`);
         }
         if (resumeEntry) {
-          const item = await client.load(resumeEntry.id);
+          const polled = await pollPendingTicket(resumeEntry.id);
+          if (polled.status === "blocked") { continue; }
+          const item = polled.item;
           if (!eligible(item, plan)) { throw new Error("The paused work item is no longer in the reviewed watcher scope."); }
           await investigate(item, resumeEntry, true);
           resumeEntry = null;
@@ -1838,12 +1862,8 @@ ${entry.relatedPullRequests.length > 5 ? "Additional linked PRs remain in privat
           }
           report("idle", `ADO scan completed; checked work items: ${checked.join(", ") || "none"}.`);
         } catch (error) {
-          if (signal?.aborted || once || !reading ||
-              !["FIXLAB_ADO_TOKEN_TIMEOUT", "FIXLAB_ADO_TOKEN_UNAVAILABLE"].includes(error.code)) {
-            throw error;
-          }
-          report("blocked", error.message);
-          onEvent(`ADO polling is blocked: ${error.message} No investigation or feedback was started by the failed read. The next scoped poll retries in ${plan.pollSeconds} seconds.`);
+          if (!reading) { throw error; }
+          blockPollRead(error);
         }
       }
       if (once) {

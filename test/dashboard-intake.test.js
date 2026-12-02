@@ -3305,6 +3305,64 @@ test("watcher never treats a token failure during feedback as a retryable discov
   } finally { fixture.cleanup(); }
 });
 
+for (const pending of ["snapshot", "authentication"]) {
+  test(`watcher recovers read-only sign-in failures for ${pending}-pending jobs without duplicating execution`, async () => {
+    const fixture = ticketFixture({ readable: true });
+    const controller = new AbortController();
+    let executions = 0;
+    let waits = 0;
+    try {
+      if (pending === "snapshot") {
+        await assert.rejects(fixture.run({
+          prepareSnapshot() { throw new Error("Synthetic snapshot fetch failure."); },
+          execute() { assert.fail("Preparation failed before execution."); }
+        }), /Synthetic snapshot fetch failure/u);
+      } else {
+        await fixture.run({ execute: async ({ onSession }) => {
+          onSession(randomUUID());
+          return { outcome: "blocked", summary: "Approved read requires sign-in.",
+            authenticationRequired: { provider: "azure-cli", reason: "Approved sign-in expired." } };
+        } });
+      }
+      const load = fixture.client.load;
+      let reads = 0;
+      fixture.client.load = async id => {
+        if (++reads === 1) {
+          throw Object.assign(new Error("Token acquisition timed out."), { code: "FIXLAB_ADO_TOKEN_TIMEOUT" });
+        }
+        return load(id);
+      };
+      await assert.rejects(fixture.run({
+        once: false, signal: controller.signal,
+        ...(pending === "authentication" ? { resumeWorkItemId: 42 } : {}),
+        execute: async () => {
+          executions++;
+          return { outcome: "analysis", summary: "The scoped read recovered." };
+        },
+        async wait(milliseconds) {
+          assert.equal(milliseconds, fixture.plan.pollSeconds * 1000);
+          const history = readTicketAutomationHistory(fixture.repository);
+          if (++waits === 1) {
+            assert.equal(history.status, "blocked");
+            assert.match(history.message, /sign-in check timed out/u);
+            assert.doesNotMatch(history.message, /Sensitive detail omitted/u);
+            assert.equal(history.attempts[0].status, `${pending}-pending`);
+            assert.equal(executions, 0);
+          } else {
+            assert.equal(history.attempts[0].status, "complete");
+            controller.abort();
+            controller.signal.throwIfAborted();
+          }
+        }
+      }), { name: "AbortError" });
+      assert.equal(waits, 2);
+      assert.equal(executions, 1);
+      assert.equal(readTicketAutomationHistory(fixture.repository).attempts.length, 1);
+      assert.equal(fixture.posted.length, pending === "snapshot" ? 1 : 2);
+    } finally { fixture.cleanup(); }
+  });
+}
+
 test("ADO automation client confines reads and feedback to the configured project and verifies draft state", async () => {
   const calls = [];
   let draft = true;
