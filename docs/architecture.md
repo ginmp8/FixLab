@@ -335,8 +335,11 @@ grants permissions or changes browser ownership.
 
 Native runtime request classification supplies redacted, reason-specific
 diagnostics and next steps. Authorization source identifiers are not credential
-values; authorization assignments/headers and credential solicitations remain
-protected. After managed policy resolves, the native SDK may reject one eligible
+values. Explicit C# `bool` declarations assigned the literal `true` or `false`
+remain reviewable even when the identifier contains `authorization`; dynamic or
+string assignments, authorization headers and credential solicitations remain
+protected. This classification change grants no permission or replay.
+After managed policy resolves, the native SDK may reject one eligible
 unreviewable operation with safe-recovery feedback automatically per executor.
 It creates no grant and never replays that operation. Human denials disable
 subsequent automatic recovery. Managed/sandbox restrictions, sensitive paths and

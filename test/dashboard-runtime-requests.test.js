@@ -150,6 +150,36 @@ test("authorization source identifiers are reviewable without exposing authoriza
   assert.equal(oversized.canUseFileTrust, true);
 });
 
+test("typed boolean authorization state is reviewable without exposing credential assignments", () => {
+  for (const diff of [
+    "bool operationAuthorization = false;",
+    "private readonly bool hasAuthorization = true;"
+  ]) {
+    const prompt = runtimePermissionPrompt({ kind: "write", fileName: "PermissionExample.cs", diff });
+    assert.equal(prompt.canApprove, true);
+    assert.equal(prompt.canUseFileTrust, true);
+    const state = fixture();
+    state.bridge.receive({ ...prompt, id: randomUUID() });
+    assert.equal(state.requests[0].canApprove, true);
+    assert.match(state.requests[0].details, /bool/);
+  }
+  for (const diff of [
+    'bool operationAuthorization = "synthetic-private-value";',
+    "bool operationAuthorization = ReadValue();",
+    "bool operationAuthorization: false;",
+    "bool operationAuthorization = falseValue;",
+    'bool operationAuthorization = false;\nAuthorization: synthetic-private-value',
+    'bool operationAuthorization = false;\nconst token = "synthetic-private-value";',
+    'headers["Authorization"] = false;'
+  ]) {
+    const prompt = runtimePermissionPrompt({ kind: "write", fileName: "PermissionExample.cs", diff });
+    assert.equal(prompt.canApprove, false);
+    assert.equal(prompt.canUseFileTrust, false);
+    assert.ok(prompt.blockedReasons.includes("sensitive-content"));
+    assert.doesNotMatch(prompt.details, /synthetic-private-value/);
+  }
+});
+
 test("guided recovery denies only the exact request, never creates a grant and cannot be replayed", () => {
   const state = fixture();
   const request = { ...state.permission("x".repeat(8193)), automaticRecoveryAttempted: true };
