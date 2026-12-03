@@ -202,7 +202,7 @@ function safeTicketText(value, limit) {
 
 function recordedText(value, limit = 600) {
   if (!safeTicketText(value, 10000) ||
-      /\b(?:password|passwd|secret|token|cookie|authorization|connection.?string|private.?key|api[_-]?key)\b/iu.test(value)) {
+      /\b(?:password|passwd|secret|token|cookie|connection.?string|private.?key|api[_-]?key)\b/iu.test(value)) {
     return "[Sensitive detail omitted]";
   }
   return value.replace(/https?:\/\/\S+/giu, "[link omitted]")

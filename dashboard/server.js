@@ -1071,6 +1071,12 @@ function getPullRequestReadiness(job) {
   };
 }
 
+function repositoryReadyForJob(readiness, job) {
+  return readiness.profileReady || (readiness.draftOnlyReady &&
+    (allowsUnverifiedDraft(job) ||
+      (readiness.configurationReady && allowsDraftIntegrationDeferral(job))));
+}
+
 export function inspectRepository(repository) {
   const resolvedRepository = resolve(repository);
   pruneArtifactDirectories(resolvedRepository);
@@ -4525,8 +4531,7 @@ export function createDashboardServer({
         if (job.sharedWorkspace) {
           persistDashboardState();
           const readiness = inspectRepository(resolvedRepository);
-          if (!readiness.profileReady &&
-              !(readiness.draftOnlyReady && allowsUnverifiedDraft(job))) {
+          if (!repositoryReadyForJob(readiness, job)) {
             throw new Error(`Shared checkout configuration is not ready after branch acquisition: ${readiness.error}`);
           }
           pushLog(job, {
@@ -7470,11 +7475,10 @@ Code work remains parallel in separate owned checkouts. Local-stack/live-test ga
       }
 
       const readiness = inspectRepository(resolvedRepository);
-      if (!readiness.repositoryReady || (!readiness.profileReady &&
-          !(readiness.draftOnlyReady && allowsUnverifiedDraft({
+      if (!readiness.repositoryReady || !repositoryReadyForJob(readiness, {
             mode: body.mode, workflow, deferValidation, manualLocalhostTest,
             runAllUiScenarios, testEvidence
-          })))) {
+          })) {
         sendJson(response, 400, { error: readiness.error, readiness });
         return;
       }

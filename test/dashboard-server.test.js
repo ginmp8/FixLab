@@ -9111,6 +9111,65 @@ for (const askBeforeLiveTests of [false, true]) {
   });
 }
 
+test("draft code work permits missing live sign-in without deferring required local checks", async () => {
+  const repository = createGitRepository();
+  const profile = validProfile({ environments: ["dev"],
+    workflow: { mode: "efficient", publication: "draft" },
+    validation: { gates: [
+      { id: "local-tests", stage: "review", required: true, command: process.execPath,
+        args: ["-e", "process.exit(7)"], workingDirectory: ".", timeoutSeconds: 30 }
+    ] } });
+  profile.browserAutomation.authentication = { required: true, command: "npm run sso",
+    statusPaths: ["missing-sign-in-state"] };
+  const profilePath = join(repository, ".github", "fixlab", "repository-profile.json");
+  writeFileSync(profilePath, JSON.stringify(profile));
+  let prompt;
+  const { dashboard, url } = await startDashboard(repository, (input) => {
+    prompt = input.prompt;
+    let finish;
+    return { completion: new Promise((resolve) => { finish = resolve; }),
+      terminate() { finish({ code: 130 }); } };
+  });
+  try {
+    const post = (body = {}) => jsonRequest(url, "/api/jobs", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ request: "Fix code with focused local checks.", mode: "fix-and-validate",
+        targetEnvironment: "dev", ...body })
+    });
+    for (const fields of [
+      { mode: "validate-only" }, { mode: "playwright-only" },
+      { manualLocalhostTest: true }, { runAllUiScenarios: true }
+    ]) {
+      assert.equal((await post(fields)).response.status, 400);
+    }
+    writeFileSync(profilePath, JSON.stringify({
+      ...profile, workflow: { mode: "strict", publication: "ready" }
+    }));
+    assert.equal((await post()).response.status, 400, "Ready publication still requires live readiness.");
+    writeFileSync(profilePath, JSON.stringify({ ...profile, browserAutomation: {} }));
+    assert.equal((await post()).response.status, 400, "Draft work still requires valid configuration.");
+    writeFileSync(profilePath, JSON.stringify(profile));
+    const started = await post();
+    assert.equal(started.response.status, 202, started.body.error);
+    assert.equal(started.body.job.deferValidation, false);
+    assert.equal(started.body.job.skipLiveTests, false);
+    assert.equal(started.body.job.workflow.publication, "draft");
+    assert.doesNotMatch(prompt, /Explicit unverified draft:/u);
+    const exitCode = await runValidationGate([
+      "--port", new URL(url).port, "--job", started.body.job.id,
+      "--gate", "local-tests", "--repository", repository
+    ], { stdout: { write() {} }, stderr: { write() {} } });
+    assert.equal(exitCode, 7);
+    const job = (await jsonRequest(url, "/api/job")).body.job;
+    assert.equal(job.validation.gates[0].status, "failed");
+    assert.equal(job.pullRequestReadiness.ready, false);
+    assert.notEqual(job.stages["live-test"].status, "passed");
+  } finally {
+    await dashboard.close();
+    rmSync(repository, { recursive: true, force: true });
+  }
+});
+
 test("unverified drafts bypass neither validation evidence nor merge policy and need no live authentication or local tools", async () => {
   const repository = createGitRepository();
   git(repository, ["checkout", "-b", "users/fixlab-test/unverified"]);

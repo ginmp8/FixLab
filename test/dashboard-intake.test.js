@@ -2916,6 +2916,41 @@ test("ticket executor requires a successful exit and one bounded structured outc
   } finally { fixture.cleanup(); }
 });
 
+test("ticket reports preserve authorization limitations without accepting credential-bearing text", async () => {
+  const fixture = ticketFixture();
+  try {
+    const limitation = "Not run: live reads. HTTP 403 remains an authorization limitation; incident behavior is unverified.";
+    let executions = 0;
+    const result = await executeTicketAgent({
+      repository: fixture.repository, prompt: "An authorized bounded investigation.",
+      onOutput() {},
+      executor(options) {
+        executions += 1;
+        options.onOutput("stdout", `FIXLAB_TICKET_RESULT|${JSON.stringify({
+          outcome: "analysis", summary: "Source reviewed; live validation remains blocked.",
+          report: { validation: [limitation] }
+        })}\n`);
+        return { completion: Promise.resolve({ code: 0 }), hasStopped: () => true, terminate() {} };
+      }
+    });
+    assert.equal(executions, 1, "Safe access-limit prose must not trigger report correction.");
+    assert.equal(result.outcome, "analysis");
+    assert.deepEqual(result.report.validation, [limitation]);
+    for (const text of [
+      "Authorization: Bearer fixture-private-value",
+      "Proxy-Authorization: Basic dXNlcjpwYXNz",
+      'headers.set("Authorization", "fixture-private-value")',
+      "authorization is fixture-private-value",
+      '"Authorization": "fixture-private-value"',
+      "customAuthorization = fixture-private-value"
+    ]) {
+      assert.throws(() => ticketOutcome({
+        outcome: "analysis", summary: "Source reviewed.", report: { validation: [text] }
+      }), /valid bounded/u);
+    }
+  } finally { fixture.cleanup(); }
+});
+
 test("ticket executor repairs one rejected report only after releasing the stopped session lease", async () => {
   const fixture = ticketFixture();
   try {

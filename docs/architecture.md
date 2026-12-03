@@ -93,6 +93,14 @@ publication. The normal bounded result contract, version comparison and PR
 verification still apply. Multiple result frames, cancellation or unverified
 termination never trigger this correction. A second invalid report remains
 blocked; completed journal attempts are not replayed.
+Plain-language authorization limitations remain reportable; credential-like
+assignments, header values and other sensitive content still fail the existing
+runtime-text and command-output checks before reports are retained.
+Draft implementation jobs with valid repository configuration can start while
+live sign-in is unavailable, including after shared-checkout acquisition.
+Required local checks remain enforced; live checks retain their authentication
+requirements. Ready publication and explicit live/manual jobs still require
+their normal readiness checks.
 
 New attempts fetch the configured target into a private per-ticket ref without
 updating the watcher's branch, working files or shared remote-tracking refs.
