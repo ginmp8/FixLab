@@ -511,13 +511,21 @@ export async function executeTicketAgent(options) {
     ...options, sessionId, onInvalidResult(value) { repairable = value; }
   });
   if (!repairable || options.signal?.aborted) { return result; }
+  if (options.executor.supportsToolFreeReporting !== true) {
+    const message = "Automatic report correction was not attempted because this executor cannot enforce tool-free reporting.";
+    options.onActivity?.({
+      timestamp: new Date().toISOString(), kind: "check", name: "ticket result reporting",
+      status: "blocked", message
+    });
+    return { ...result, summary: `${result.summary} ${message}` };
+  }
   options.onActivity?.({
     timestamp: new Date().toISOString(), kind: "check", name: "ticket result reporting",
     status: "running",
     message: "The final report was rejected. Requesting one reporting-only correction in the same stopped session; completed work must not be repeated."
   });
   const corrected = await executeTicketAgentAttempt({
-    ...options, sessionId, resume: true, mode: "validate-only",
+    ...options, sessionId, resume: true, mode: "validate-only", reportOnly: true,
     prompt: `Your previous investigation's final ticket result was rejected by the bounded reporting contract. This is one REPORTING-ONLY correction in the same owned session, not a new investigation or fix phase.
 Use only evidence already obtained in this session. Do not call tools, run commands, repeat checks, edit files, create or update a PR, post comments, change state or request additional access. Preserve failed, blocked, skipped and unverified checks. Never invent a successful result; if retained evidence is insufficient, return outcome "blocked" with that limitation.
 Emit exactly one single-line FIXLAB_TICKET_RESULT| followed by a JSON object, without Markdown fences or additional result frames. Required: outcome ("analysis", "blocked", "failed", or "draft-pr") and a nonempty summary of at most 6000 characters. Use draft-pr only for an already-created, verified draft and include its positive integer pullRequestId; do not create one now.
@@ -537,7 +545,7 @@ Optional report permits only rootCause (nonempty text, at most 500 characters), 
 
 async function executeTicketAgentAttempt({
   executor, repository, prompt, runtimeDirectories, signal,
-  sessionId = randomUUID(), resume = false, onSession = () => {}, mode = "fix-and-validate",
+  sessionId = randomUUID(), resume = false, onSession = () => {}, mode = "fix-and-validate", reportOnly = false,
   idleTimeoutMs = 20 * 60 * 1000, onOutput = (stream, text) => process[stream].write(text),
   onActivity = () => {}, onInvalidResult = () => {}
 }) {
@@ -651,7 +659,7 @@ async function executeTicketAgentAttempt({
     handle = executor({
       repository, prompt, sessionId, resume, runtimeDirectories,
       artifactDirectories: [artifactDirectory],
-      toolApprovalMode: "allow-all", mode,
+      toolApprovalMode: reportOnly ? "ask" : "allow-all", mode, reportOnly,
       testMutationMode: "none", selectedTestMutationMode: "none",
       onOutput(stream, text) {
         refresh();

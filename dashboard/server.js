@@ -2121,7 +2121,7 @@ function findDirectExecutable(command) {
 }
 
 function createExecutor({ command, packageRoot, buildInvocation, defaultModel = "", native = false }) {
-  return ({
+  const execute = ({
     repository,
     artifactDirectories = [],
     runtimeDirectories = [],
@@ -2130,6 +2130,7 @@ function createExecutor({ command, packageRoot, buildInvocation, defaultModel = 
     resume,
     model,
     mode,
+    reportOnly = false,
     usage,
     inputTokenLimit,
     toolApprovalMode = "ask",
@@ -2145,6 +2146,11 @@ function createExecutor({ command, packageRoot, buildInvocation, defaultModel = 
     onUsage = () => {},
     onRuntimeRequests = () => {}
   }) => {
+    if (reportOnly && !native) {
+      const error = new Error("This CLI executor cannot enforce tool-free reporting; no correction was started.");
+      error.executorNotStarted = true;
+      throw error;
+    }
     const executable = native ? process.execPath : findDirectExecutable(command);
     if (!executable) {
       const error = new Error(
@@ -2177,7 +2183,7 @@ function createExecutor({ command, packageRoot, buildInvocation, defaultModel = 
       invocation = {
         args: [join(packageRoot, "dashboard", "copilot-session.js")],
         input: JSON.stringify({
-          type: "start", packageRoot, repository, prompt, sessionId, resume, usage, mode, inputTokenLimit, toolApprovalMode, protectedPaths, fileAccess, dashboardPort, targetEnvironment, testMutationMode, selectedTestMutationMode, allowPostRequests, postWriteApproval,
+          type: "start", packageRoot, repository, prompt, sessionId, resume, usage, mode, reportOnly, inputTokenLimit, toolApprovalMode, protectedPaths, fileAccess, dashboardPort, targetEnvironment, testMutationMode, selectedTestMutationMode, allowPostRequests, postWriteApproval,
           model: model ?? defaultModel,
           additionalDirs: [
             ...linkedDependencyDirectories(repository), ...artifactDirectories, ...runtimeDirectories
@@ -2348,6 +2354,7 @@ function createExecutor({ command, packageRoot, buildInvocation, defaultModel = 
       }
     };
   };
+  return Object.assign(execute, { supportsToolFreeReporting: Boolean(native) });
 }
 
 export function createProcessCompletion(
@@ -7395,7 +7402,7 @@ ${validation.gates.some(gate => gate.liveTestPhase) ? "- Staged DEV validation: 
           targetEnvironment = allowedEnvironments[0];
         }
         if (stagedLiveValidationGates(repositoryProfile).length && !skipLiveTests && !deferValidation &&
-            !/^dev$/iu.test(targetEnvironment)) {
+            !/^dev$/iu.test(body.targetEnvironment?.trim())) {
           throw new Error("Staged synthetic and business-write validation requires selecting DEV before starting the job.");
         }
         if (body.allowDevWrites === true && targetEnvironment.toLowerCase() !== "dev") {

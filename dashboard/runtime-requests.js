@@ -8,7 +8,7 @@ export function validateToolApprovalMode(value = "ask") {
   }
   return value;
 }
-const secret = /bearer\s|(?:password|passwd|secret|token|cookie|api[_-]?key)\s*["':=]|(?:gh[pousr]_|github_pat_|eyJ)[A-Za-z0-9_-]{16,}|https?:\/\/[^/\s]+:[^/\s]+@|[?&](?:sig|code|key|access_token|client_secret)=|-----BEGIN [A-Z ]*PRIVATE KEY-----/i;
+const secret = /bearer\s|(?:password|passwd|secret|token|cookie|api[_-]?key)\s*["':=]|(?:gh[pousr]_|github_pat_|eyJ)[A-Za-z0-9_-]{16,}|https?:\/\/[^/\s]+@|[?&](?:sig|code|key|access_token|client_secret)=|-----BEGIN [A-Z ]*PRIVATE KEY-----/i;
 const credentialAssignment = /(?<![\w-])([\w-]+)(?:\s+header)?(?:(?:\\*["'])?\s*(?:\]\s*)?[:=]|\s+is\s+\S)/gi;
 const booleanSourceAssignment = /(?<=\bbool[ \t]+)[A-Za-z_]\w*[ \t]*=[ \t]*(?:true|false)[ \t]*;/g;
 const authorizationHeaderSetter = /\.\s*(?:set|append|setRequestHeader)\s*\(\s*\\*["']authorization\\*["']\s*,/i;
@@ -42,6 +42,15 @@ export const AUTOMATIC_PERMISSION_RECOVERY_GUIDANCE =
   SAFE_RECOVERY_GUIDANCE;
 
 function hasCredentialLikeText(value) {
+  if (/^[{["]/u.test(value.trimStart())) {
+    try {
+      JSON.parse(value);
+      // Decode only valid serialized text, never backslash escapes in arbitrary source.
+      value = value.replace(/"(?:\\.|[^"\\])*"/gu, (text) => `"${JSON.parse(text)}"`);
+    } catch (error) {
+      if (!(error instanceof SyntaxError)) { throw error; }
+    }
+  }
   if (secret.test(value) || authorizationHeaderSetter.test(value)) { return true; }
   let booleanAssignments;
   for (const assignment of value.matchAll(credentialAssignment)) {

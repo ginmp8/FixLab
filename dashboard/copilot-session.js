@@ -73,7 +73,8 @@ export async function runCopilotSession(config, { client, ask, output, onUsage =
   }
 }) {
   clearBrowserPostEnvironment();
-  let allowAllTools = validateToolApprovalMode(config.toolApprovalMode) === "allow-all";
+  const reportOnly = config.reportOnly === true;
+  let allowAllTools = validateToolApprovalMode(config.toolApprovalMode) === "allow-all" && !reportOnly;
   const inputTokenLimit = config.inputTokenLimit ?? 0;
   if (!Number.isSafeInteger(inputTokenLimit) || inputTokenLimit < 0) {
     throw new Error("inputTokenLimit must be a non-negative safe integer.");
@@ -105,7 +106,7 @@ export async function runCopilotSession(config, { client, ask, output, onUsage =
     error.code = "INPUT_TOKEN_LIMIT";
     return error;
   };
-  const postAccess = createNonProductionPostAccess({
+  const postAccess = reportOnly ? null : createNonProductionPostAccess({
     repository: config.repository, targetEnvironment: config.targetEnvironment, ask,
     mutationMode: config.testMutationMode,
     selectedMutationMode: config.selectedTestMutationMode,
@@ -120,8 +121,9 @@ export async function runCopilotSession(config, { client, ask, output, onUsage =
     agents: { selected: "fixlab:fixlab" },
     github: { fetchManagedSettings: true },
     tools: {
-      search: { enabled: true, deferThreshold: 1 },
+      search: { enabled: !reportOnly, deferThreshold: 1 },
       largeOutput: { enabled: true, maxSizeBytes: 8192 },
+      ...(reportOnly ? { availableTools: [] } : {}),
       ...(postAccess ? { definitions: [postAccess.tool] } : {})
     },
     state: { infiniteSessions: {
@@ -132,7 +134,12 @@ export async function runCopilotSession(config, { client, ask, output, onUsage =
     filesystem: { additionalDirectories: config.additionalDirs },
     ...(config.model ? { model: config.model } : {}),
     ...(config.model === "hydrafusion" ? { experiments: { enableExperimentalMode: true } } : {}),
+    ...(reportOnly ? { hooks: { onPreToolUse: async () => ({
+      permissionDecision: "deny",
+      permissionDecisionReason: "Tools are disabled during reporting-only correction."
+    }) } } : {}),
     permissions: { onRequest: async (request) => {
+      if (reportOnly) { return { kind: "reject" }; }
       const prompt = runtimePermissionPrompt(request);
       if (budgetReached) {
         return { kind: "reject" };
@@ -242,6 +249,7 @@ export async function runCopilotSession(config, { client, ask, output, onUsage =
         : { kind: "reject" };
     } },
     interaction: { onUserInputRequest: async (request) => {
+      if (reportOnly) { throw new Error("Reporting-only correction cannot request user input."); }
       if (budgetReached) {
         throw budgetError();
       }

@@ -153,7 +153,11 @@ test("authorization source identifiers are reviewable without exposing authoriza
 test("typed boolean authorization state is reviewable without exposing credential assignments", () => {
   for (const diff of [
     "bool operationAuthorization = false;",
-    "private readonly bool hasAuthorization = true;"
+    "private readonly bool hasAuthorization = true;",
+    "bool\toperationAuthorization = false;",
+    "\tbool operationAuthorization\t=\tfalse\t;",
+    "class Example {\nbool operationAuthorization = false;\n}",
+    "class Example {\r\n\tbool\toperationAuthorization = true;\r\n}"
   ]) {
     const prompt = runtimePermissionPrompt({ kind: "write", fileName: "PermissionExample.cs", diff });
     assert.equal(prompt.canApprove, true);
@@ -170,6 +174,12 @@ test("typed boolean authorization state is reviewable without exposing credentia
     "bool operationAuthorization = falseValue;",
     'bool operationAuthorization = false;\nAuthorization: synthetic-private-value',
     'bool operationAuthorization = false;\nconst token = "synthetic-private-value";',
+    'bool\toperationAuthorization = false;\nAuthorization: synthetic-private-value',
+    "string operationAuthorization = false;",
+    "bool\toperationAuthorization = ReadValue();",
+    "bool\\toperationAuthorization = false;",
+    "\\nbool operationAuthorization = false;",
+    JSON.stringify({ source: "bool\toperationAuthorization = false;", Authorization: "synthetic-private-value" }),
     'headers["Authorization"] = false;'
   ]) {
     const prompt = runtimePermissionPrompt({ kind: "write", fileName: "PermissionExample.cs", diff });
@@ -178,6 +188,44 @@ test("typed boolean authorization state is reviewable without exposing credentia
     assert.ok(prompt.blockedReasons.includes("sensitive-content"));
     assert.doesNotMatch(prompt.details, /synthetic-private-value/);
   }
+});
+
+test("report-only SDK resumes disable every tool and reject inherited broad approval", async () => {
+  let resumed = false;
+  await runCopilotSession({
+    repository: "synthetic-repository", sessionId: randomUUID(), resume: true,
+    prompt: "Correct only the retained report.", reportOnly: true, toolApprovalMode: "allow-all"
+  }, {
+    client: {
+      async start() {},
+      async resumeSession(_id, options) {
+        resumed = true;
+        assert.deepEqual(options.tools.availableTools, []);
+        assert.equal(options.tools.search.enabled, false);
+        assert.equal(options.tools.definitions, undefined);
+        return {
+          rpc: managedPolicyRpc(), on() {},
+          async sendAndWait() {
+            for (const request of [
+              { kind: "shell", fullCommandText: "git push" },
+              { kind: "write", fileName: "source.js", diff: "new source" },
+              { kind: "read", path: "source.js" },
+              { kind: "mcp", serverName: "custom", toolName: "publish" }
+            ]) {
+              assert.deepEqual(await options.permissions.onRequest(request), { kind: "reject" });
+              assert.equal((await options.hooks.onPreToolUse({
+                toolName: request.kind, toolArgs: {}
+              }, { sessionId: "synthetic-session" })).permissionDecision, "deny");
+            }
+          }
+        };
+      },
+      async stop() { return []; }
+    },
+    ask() { assert.fail("Reporting correction must not ask for tool access."); },
+    output() {}
+  });
+  assert.equal(resumed, true);
 });
 
 test("guided recovery denies only the exact request, never creates a grant and cannot be replayed", () => {

@@ -9,6 +9,10 @@ discovery in the configured project allowlist. These flags are mutually
 exclusive. `fixlab onboard --check-security-access --yes` also requests the
 project checks after setup review; onboarding without approval never connects.
 No scanner helper, binary attachment or dashboard is executed/downloaded.
+Credential-bearing text fields, comments and attachment names are omitted.
+A rejected token (HTTP 401) invalidates the shared token cache and stops further
+reads in that operation; no failed request is replayed. A later independent
+operation reacquires authentication without granting missing permissions.
 Missing optional security evidence is separate from application readiness.
 See [security evidence onboarding](repository-onboarding.md#optional-security-finding-evidence)
 for settings, limits, scanner-helper discovery and exit statuses.
@@ -268,6 +272,10 @@ dashboard-owned gates, including in Playwright-only mode:
    authentication and separately reviewed persistent
    `browserAutomation.dataSafety.devWrite.allowAll=true` access. Read-only or
    intercepted job selections still prohibit this phase.
+
+Live staged jobs must submit DEV explicitly, even for DEV-only profiles.
+The ordinary single-environment fallback cannot authorize these phases.
+Explicitly deferred draft code-work jobs retain their existing contract.
 
 Both use the existing `fixlab gate` command supplied by the owning dashboard.
 The business journey must write approved test records, capture their safe
@@ -996,6 +1004,13 @@ section with the pinned target, deployed revision or explicit unknown, and evide
 The executor reports these separately; missing evidence remains unknown.
 A proposed cause is not promoted to a confirmed cause, planned work is not completed
 work, and skipped or unreported checks are not passed.
+
+A rejected final report gets at most one correction, using retained evidence
+only, when the executor can enforce tool-free reporting. Native SDK correction
+disables all tools and rejects tool permissions; it does not inherit broad
+approval. Agency and text-only Copilot CLI executors do not currently guarantee
+that restriction, so they keep the rejected outcome blocked without launching
+another command, editing files or repeating publication.
 
 #### Approve a dedicated migration
 

@@ -703,6 +703,69 @@ test("security discovery follows approved finding links but never downloads dash
   } finally { fixture.cleanup(); }
 });
 
+test("security discovery omits credential-bearing ticket fields, comments and attachment names", async () => {
+  const fixture = securityFixture();
+  try {
+    for (const text of [
+      'password="synthetic-private-value"',
+      "'password': 'synthetic-private-value'",
+      'token = "synthetic-private-value"',
+      "Cookie: session=synthetic-private-value; other=private-other-value",
+      'Authorization: "synthetic-private-value"',
+      "https://synthetic-private-value:private-password@example.test/path",
+      "https://synthetic-private-value@example.test/path",
+      'AccountKey="synthetic-private-value"',
+      "AccessKey='synthetic-private-value'",
+      'headers.set("Authorization", "synthetic-private-value")'
+    ]) {
+      const result = await discoverSecurityEvidence(fixture.repository, fixture.profile,
+        "https://dev.azure.com/example-org/Example%20Project/_workitems/edit/42", {
+          tokenProvider: () => "private-token",
+          requestJson: async url => url.includes("/comments?")
+            ? { comments: [{ text }] }
+            : { id: 42, fields: {
+              "System.TeamProject": "Example Project", "System.Title": text,
+              "System.Description": text, "Microsoft.VSTS.TCM.ReproSteps": text,
+              "Microsoft.VSTS.Common.AcceptanceCriteria": text
+            }, relations: [{ rel: "AttachedFile", attributes: { name: text } }] }
+        });
+      assert.doesNotMatch(JSON.stringify(result), /synthetic-private-value|private-other-value|private-password/u, text);
+      assert.match(JSON.stringify(result), /omitted|redacted/iu);
+    }
+  } finally { fixture.cleanup(); }
+});
+
+test("security evidence 401 invalidates the shared token without replaying failed reads", async () => {
+  const fixture = securityFixture();
+  try {
+    for (const operation of ["readiness", "discovery"]) {
+      let tokens = 0;
+      let requests = 0;
+      const tokenProvider = createAzureDevOpsTokenProvider({
+        run() {
+          tokens += 1;
+          return { status: 0, stdout: JSON.stringify({
+            accessToken: "private-token", expires_on: Math.floor(Date.now() / 1000) + 3600
+          }) };
+        }
+      });
+      tokenProvider();
+      const options = { tokenProvider, requestJson: async () => {
+        requests += 1;
+        throw Object.assign(new Error("Rejected private-token"), { httpStatus: 401 });
+      } };
+      const result = operation === "readiness"
+        ? await securityEvidenceReadiness(fixture.repository, fixture.profile, { ...options, checkAccess: true })
+        : await discoverSecurityEvidence(fixture.repository, fixture.profile,
+          "https://dev.azure.com/example-org/Example%20Project/_workitems/edit/42", options);
+      assert.equal(requests, 1, "A rejected token must not be sent again, even to another configured source.");
+      assert.doesNotMatch(JSON.stringify(result), /private-token/u);
+      tokenProvider();
+      assert.equal(tokens, 2, "The next independent operation must reacquire the token.");
+    }
+  } finally { fixture.cleanup(); }
+});
+
 test("security discovery rejects unauthorized scope before authentication and reports bounded incomplete evidence", async () => {
   const fixture = securityFixture();
   const root = "https://dev.azure.com/example-org/Example%20Project/_workitems/edit/";
@@ -2961,7 +3024,7 @@ test("ticket executor repairs one rejected report only after releasing the stopp
     const result = await executeTicketAgent({
       repository: fixture.repository, prompt: "An authorized bounded investigation.",
       onOutput() {}, onActivity(value) { activities.push(value); },
-      executor(options) {
+      executor: Object.assign(function executor(options) {
         attempts += 1;
         if (attempts === 1) {
           sessionId = options.sessionId;
@@ -2975,6 +3038,8 @@ test("ticket executor repairs one rejected report only after releasing the stopp
           assert.equal(options.sessionId, sessionId);
           assert.equal(options.resume, true);
           assert.equal(options.mode, "validate-only");
+          assert.equal(options.reportOnly, true);
+          assert.equal(options.toolApprovalMode, "ask");
           assert.match(options.prompt, /REPORTING-ONLY/u);
           assert.match(options.prompt, /Do not call tools, run commands, repeat checks/u);
           options.onOutput("stdout", 'FIXLAB_TICKET_RESULT|{"outcome":"analysis","summary":"Existing source fix identified; deployment remains unverified."}\n');
@@ -2983,11 +3048,29 @@ test("ticket executor repairs one rejected report only after releasing the stopp
           completion: Promise.resolve({ code: 0 }), hasStopped: () => stopped,
           terminate() { stopped = true; }
         };
-      }
+      }, { supportsToolFreeReporting: true })
     });
     assert.equal(attempts, 2);
     assert.equal(result.outcome, "analysis");
     assert.deepEqual(activities.map(value => value.status), ["running", "passed"]);
+  } finally { fixture.cleanup(); }
+});
+
+test("ticket report correction stays blocked when the executor cannot enforce tool-free reporting", async () => {
+  const fixture = ticketFixture();
+  try {
+    let attempts = 0;
+    const result = await executeTicketAgent({
+      repository: fixture.repository, prompt: "A bounded investigation.", onOutput() {},
+      executor(options) {
+        attempts += 1;
+        options.onOutput("stdout", 'FIXLAB_TICKET_RESULT|{"outcome":"invalid","summary":"Rejected."}\n');
+        return { completion: Promise.resolve({ code: 0 }), hasStopped: () => true, terminate() {} };
+      }
+    });
+    assert.equal(attempts, 1);
+    assert.equal(result.outcome, "blocked");
+    assert.match(result.summary, /cannot enforce tool-free reporting/u);
   } finally { fixture.cleanup(); }
 });
 
@@ -3000,7 +3083,7 @@ test("ticket report repair is bounded and ambiguous frames never resume the exec
       const result = await executeTicketAgent({
         repository: fixture.repository, prompt: "A bounded investigation.",
         onOutput(_stream, text) { displayed.push(text); },
-        executor(options) {
+        executor: Object.assign(function executor(options) {
           attempts += 1;
           const frame = scenario === "duplicate"
             ? 'FIXLAB_TICKET_RESULT|{"outcome":"analysis","summary":"One result."}\n'
@@ -3010,7 +3093,7 @@ test("ticket report repair is bounded and ambiguous frames never resume the exec
             options.onOutput("stdout", 'FIXLAB_TICKET_RESULT|{"outcome":"analysis","summary":"A conflicting result."}\n');
           }
           return { completion: Promise.resolve({ code: 0 }), hasStopped: () => true, terminate() {} };
-        }
+        }, { supportsToolFreeReporting: true })
       });
       assert.equal(attempts, scenario === "invalid" ? 2 : 1);
       assert.equal(result.outcome, "blocked");
