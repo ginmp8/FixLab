@@ -285,7 +285,7 @@ non-idempotent submission. These phases do not enable SIT/PPE or production
 writes, waive managed permissions, or replace human sign-in.
 
 The new-job composer shows the configured commands and DEV access status before
-execution. Its separate **Allow eligible native tool requests automatically**
+execution. Its separate **Auto-approve eligible native tools**
 choice uses the existing explicitly confirmed per-executor permission policy;
 it does not grant business writes, managed approvals or authentication. Existing
 jobs and their permissions are not changed. Direct `run`/`validate` cannot

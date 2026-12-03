@@ -336,20 +336,20 @@
           <p class="guidance">Playwright validation only skips source diagnosis, implementation, review, and pull-request work. It performs required profile setup, reuses browser authentication, starts required applications, and runs the focused browser journey.</p>
           </details>
           <section aria-labelledby="live-validation-heading">
-            <h3 id="live-validation-heading">Live validation and execution access</h3>
-            <p id="live-validation-plan" class="guidance">Repository-defined validation; no staged commands configured.</p>
+            <h3 id="live-validation-heading" class="visually-hidden">Live validation and execution access</h3>
+            <p id="live-validation-plan" class="guidance" hidden></p>
             <p id="dev-api-policy" class="guidance" hidden></p>
             <label class="checkbox-row">
               <input name="allowAllTools" type="checkbox">
-              Allow eligible native tool requests automatically for this run
+              Auto-approve eligible native tools
             </label>
-            <p class="guidance">Reviewed at submission, before execution: commands and file changes may run without individual prompts. This is separate from DEV business-write access. Organization policy, sensitive or escalated requests, sign-in, publication consent and required checks remain separate. Expires when the executor stops; retries and new jobs do not inherit it.</p>
-            <p class="guidance">Configure staged npm scripts and reviewed DEV read/write access in Repository settings. Synthetic checks never authorize writes or prove saved business state.</p>
           </section>
           <label><input type="checkbox" name="routineFileAccess" checked> Allow routine source access and checks for this job</label>
-          <p class="guidance consent-summary">Secrets, external access and publication still need review.</p>
           <details class="help-note">
             <summary>Access scope</summary>
+            <p class="guidance">Secrets, external access and publication still need review.</p>
+            <p class="guidance">Native-tool preauthorization is reviewed at submission, before execution: commands and file changes may run without individual prompts. This is separate from DEV business-write access. Organization policy, sensitive or escalated requests, sign-in, publication consent and required checks remain separate. Expires when the executor stops; retries and new jobs do not inherit it.</p>
+            <p class="guidance">Staged validation is opt-in. Configure its npm scripts and reviewed DEV read/write access in Repository settings. Synthetic checks never authorize writes or prove saved business state.</p>
             <p class="guidance">Submission binds consent to the new job and canonical checkout, including resumes. Fix mode permits source edits; read-only modes permit reads only. Secrets, protected configuration, arbitrary commands, external access, managed approvals and publication remain separately reviewed.</p>
             <p class="guidance">FixLab proceeds autonomously and asks for authentication, unsafe-data approval, deployment or PR approval, or a genuine blocker.</p>
           </details>

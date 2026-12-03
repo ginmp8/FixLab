@@ -205,9 +205,11 @@ function updatePostRequestsOption() {
         : phases.length
           ? "Persistent DEV business-write access is not configured. This staged workflow requires reviewed DEV access in Repository settings; a per-job write option or tool approval cannot unlock its write gate."
           : "Persistent DEV business-write access is not configured. Configure reviewed access in Repository settings, or review the separate job write option under Run options. Tool approval alone never enables writes.";
-  document.querySelector("#live-validation-plan").textContent = phases.length
+  const plan = document.querySelector("#live-validation-plan");
+  plan.hidden = !phases.length;
+  plan.textContent = phases.length
     ? `Configured DEV sequence: ${phases.map(phase => `${phase.command} (in ${phase.workingDirectory})`).join(" → ")}. Business writes require a fresh synthetic pass and reviewed DEV access. Other environments and explicit read-only choices cannot run the write phase.`
-    : "Repository-defined validation; synthetic → business-write sequencing is not configured.";
+    : "";
   allowDevWritesInput.closest("label").hidden = persistentDevApi;
   allowPostRequestsInput.closest("label").hidden = persistentDevApi;
   const scope = repositoryReadiness?.postBaseEnvironments?.includes(environment) ? "base" : "endpoint";

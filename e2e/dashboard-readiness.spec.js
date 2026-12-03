@@ -3216,6 +3216,7 @@ test("chat workspace defaults to a compact composer and local repository navigat
   await page.screenshot({ path: test.info().outputPath("chat-workspace-desktop.png"), fullPage: true });
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(page.locator("#repository-navigation")).toBeHidden();
+  await expect(page.locator('[name="allowAllTools"]')).toBeInViewport();
   await expect(page.locator("#start-button")).toBeInViewport();
   await page.locator("#navigation-toggle").click();
   await expect(page.locator("#navigation-toggle")).toHaveAttribute("aria-expanded", "true");
