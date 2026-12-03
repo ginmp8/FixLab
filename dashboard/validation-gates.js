@@ -7,6 +7,28 @@ import {
   reusableValidationCommand
 } from "../bin/structured-command.js";
 import { automaticValidationPolicy, affectedApplications, requiresFullValidation } from "./affected-surface.js";
+import { persistentDevApiConfiguration } from "./dev-post.js";
+
+export function stagedLiveValidationGates(profile) {
+  const phases = profile.browserAutomation?.validationPhases;
+  if (phases === undefined) { return []; }
+  if (!phases || typeof phases !== "object" || Array.isArray(phases) ||
+      Object.keys(phases).some(key => !["syntheticScript", "businessWriteScript", "timeoutSeconds"].includes(key)) ||
+      ["syntheticScript", "businessWriteScript"].some(key =>
+        typeof phases[key] !== "string" || !/^[a-z0-9][a-z0-9:_-]{0,79}$/iu.test(phases[key])) ||
+      phases.syntheticScript === phases.businessWriteScript ||
+      profile.validation?.liveTestsRequired === false || profile.browserAutomation.mode === "api" ||
+      profile.browserAutomation.apiAuthentication?.productionDatabaseReadOnly === true) {
+    throw new Error("browserAutomation.validationPhases requires distinct syntheticScript and businessWriteScript npm scripts for DEV browser validation, not API-only, unit-only or production-backed checks.");
+  }
+  return [["synthetic", phases.syntheticScript], ["business-write", phases.businessWriteScript]].map(([phase, script]) => ({
+    id: `live-${phase}`, command: "npm", args: ["run", script],
+    workingDirectory: profile.browserAutomation.workingDirectory,
+    timeoutSeconds: phases.timeoutSeconds ?? 600,
+    kind: "tests", stage: "live-test", required: true, requiresLiveIntegration: true,
+    liveTestPhase: phase
+  }));
+}
 
 function gitPath(repository, argument) {
   const result = spawnSync("git", ["rev-parse", argument], {
@@ -121,11 +143,11 @@ function restoredValidationHistory(gates, history) {
   for (const entry of history.gates) {
     if (!entry || !gates?.some((gate) => gate.id === entry.id) ||
         results.has(entry.id) ||
-        !["passed", "failed", "stale", "cancelled", "running"].includes(entry.status) ||
+        !["passed", "failed", "blocked", "stale", "cancelled", "running"].includes(entry.status) ||
         (entry.exitCode !== undefined && !Number.isSafeInteger(entry.exitCode))) {
       throw new Error("Saved validation history is invalid; start a new reviewed job.");
     }
-    const status = ["failed", "cancelled"].includes(entry.status) ? entry.status : "stale";
+    const status = ["failed", "blocked", "cancelled"].includes(entry.status) ? entry.status : "stale";
     results.set(entry.id, {
       status,
       ...(entry.exitCode === undefined ? {} : { exitCode: entry.exitCode }),
@@ -138,17 +160,21 @@ function restoredValidationHistory(gates, history) {
 }
 
 export function validationGates(profile, mode) {
-  if (mode === "playwright-only") {
+  const phases = stagedLiveValidationGates(profile);
+  if (mode === "playwright-only" && !phases.length) {
     return [];
   }
-  const gates = profile.validation?.gates;
-  if (gates === undefined) {
+  const configured = mode === "playwright-only" ? undefined : profile.validation?.gates;
+  if (configured === undefined && !phases.length) {
     validationScopePolicy(profile, null);
     return null;
   }
-  if (!Array.isArray(gates) || gates.length < 1 || gates.length > 20) {
+  if (configured !== undefined &&
+      (!Array.isArray(configured) || configured.length < 1 || configured.length > 20)) {
     throw new Error("validation.gates must contain between 1 and 20 required gates.");
   }
+  const gates = [...(configured ?? []), ...phases];
+  if (gates.length > 20) { throw new Error("Validation supports at most 20 gates, including live phases."); }
   const ids = new Set();
   const normalized = gates.map((gate) => {
     if (
@@ -184,10 +210,11 @@ export function validationGates(profile, mode) {
       kind: gate.kind ?? (/^(?:test|test:|--test)/.test(gate.args[0] === "run" ? gate.args[1] ?? "" : gate.args[0] ?? "")
         ? "tests" : gate.args.includes("build") ? "builds" : "checks"),
       stage: gate.stage ?? "review",
+      ...(phases.includes(gate) ? { liveTestPhase: gate.liveTestPhase } : {}),
       timeoutSeconds: gate.timeoutSeconds
     };
   });
-  validationScopePolicy(profile, normalized);
+  if (mode !== "playwright-only") { validationScopePolicy(profile, normalized); }
   return normalized;
 }
 
@@ -306,7 +333,7 @@ export class ValidationSession {
   }
 
   required(gate, scope) {
-    if (scope === "all" || this.results.has(gate.id)) {
+    if (gate.liveTestPhase || scope === "all" || this.results.has(gate.id)) {
       return true;
     }
     const gateIds = scope === "api-only" ? this.policy.gateIds : this.scopeResult.gateIds;
@@ -347,7 +374,7 @@ export class ValidationSession {
     } else if (this.active) {
       status = "running";
     } else if (this.gates.some((gate) => this.blocking(gate, scope) &&
-      ["failed", "cancelled", "stale"].includes(this.results.get(gate.id)?.status)
+      ["failed", "blocked", "cancelled", "stale"].includes(this.results.get(gate.id)?.status)
     )) {
       status = "blocked";
     }
@@ -378,6 +405,7 @@ export class ValidationSession {
         id: gate.id,
         kind: gate.kind,
         stage: gate.stage,
+        ...(gate.liveTestPhase ? { liveTestPhase: gate.liveTestPhase } : {}),
         requiresLiveIntegration: gate.requiresLiveIntegration,
         required: this.blocking(gate, scope),
         ...Object.fromEntries(Object.entries(
@@ -409,8 +437,11 @@ export class ValidationSession {
       }
     }
     const state = JSON.stringify(repositoryState(this.target));
+    const devRevision = this.gates.some(gate => gate.liveTestPhase)
+      ? persistentDevApiConfiguration(this.target)?.revision : undefined;
     for (const [id, result] of this.results) {
-      if (result.status === "passed" && result.state !== state) {
+      if (result.status === "passed" && (result.state !== state ||
+          (this.gates.find(gate => gate.id === id)?.liveTestPhase && result.devRevision !== devRevision))) {
         this.results.set(id, { ...result, status: "stale" });
       }
     }
@@ -456,6 +487,38 @@ export class ValidationSession {
     const inputs = repositoryState(repository);
     const state = JSON.stringify(inputs);
     const previous = this.results.get(id);
+    let devRevision;
+    if (gate.liveTestPhase) {
+      const block = (message) => {
+        if (!previous || previous.status === "blocked") {
+          this.results.set(id, { status: "blocked", reason: message });
+        }
+        throw new Error(message);
+      };
+      if (!/^dev$/iu.test(io.environment?.FIXLAB_DEV_API_ENVIRONMENT ?? "")) {
+        block("Staged live validation requires the owning job's explicit DEV environment.");
+      }
+      if (gate.liveTestPhase === "business-write") {
+        if (!this.historyComplete) {
+          block("Business-write execution history is unavailable. Reconcile any earlier writes before starting a new reviewed job.");
+        }
+        if (previous && previous.status !== "blocked") {
+          block("Business writes were already attempted. Reconcile their outcome before starting a new reviewed job; writes are never automatically replayed.");
+        }
+        if (io.environment?.FIXLAB_DEV_API_SELECTED_MUTATION_MODE ||
+            io.environment?.FIXLAB_DEV_API_MUTATION_MODE !== "approved-write") {
+          block("Business-write validation cannot override an explicit read-only or intercepted selection.");
+        }
+      }
+      devRevision = persistentDevApiConfiguration(repository)?.revision;
+      if (gate.liveTestPhase === "business-write") {
+        const synthetic = this.results.get("live-synthetic");
+        if (!devRevision) { block("Configure reviewed persistent DEV API access before running business-write validation."); }
+        if (synthetic?.status !== "passed" || synthetic.state !== state || synthetic.devRevision !== devRevision) {
+          block("Business writes require a fresh successful synthetic phase for this exact checkout, profile and authentication-helper revision.");
+        }
+      }
+    }
     if (gate.reuse && previous?.status === "passed" && previous.state === state) {
       return { status: 0, reused: true, summary: `PASS ${id}: unchanged job-local evidence reused.\n` };
     }
@@ -466,6 +529,7 @@ export class ValidationSession {
     let evidence;
     const output = { write: (text) => { summary += text; } };
     try {
+      if (gate.liveTestPhase === "business-write") { io.onBusinessWriteStart?.(); }
       const status = await executeStructuredCommand({
         repository,
         cwd,
@@ -476,6 +540,14 @@ export class ValidationSession {
         reuse: false
       }, {
         ...io,
+        ...(gate.liveTestPhase ? { environment: {
+          ...io.environment,
+          FIXLAB_LIVE_TEST_PHASE: gate.liveTestPhase,
+          ...(gate.liveTestPhase === "synthetic" ? {
+            FIXLAB_DEV_API_MUTATION_MODE: "intercepted",
+            FIXLAB_DEV_API_SELECTED_MUTATION_MODE: "intercepted"
+          } : {})
+        } } : {}),
         stdout: output,
         stderr: output,
         signal: controller.signal,
@@ -503,6 +575,7 @@ export class ValidationSession {
         status: gateStatus,
         exitCode: status,
         state,
+        ...(gate.liveTestPhase ? { devRevision } : {}),
         durationMs: evidence.durationMs,
         context: evidence.context,
         evidenceDirectory: evidence.evidenceDirectory

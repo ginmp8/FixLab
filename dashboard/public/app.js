@@ -195,9 +195,19 @@ function updatePostRequestsOption() {
     !document.querySelector('[name="testMutationMode"]').value;
   const devSetupError = environment === "dev" ? repositoryReadiness?.devApiSetupError : null;
   const devPolicy = document.querySelector("#dev-api-policy");
-  devPolicy.hidden = !persistentDevApi && !devSetupError;
+  const phases = repositoryReadiness?.liveValidationPhases ?? [];
+  devPolicy.hidden = environment !== "dev" || postUiBlocked;
   devPolicy.textContent = devSetupError ? `DEV API setup needs correction in repository settings: ${devSetupError}`
-    : "DEV API access is configured for this repository. Real reads and writes are enabled without per-job permission prompts; normal application sign-in is still required.";
+    : persistentDevApi
+      ? "DEV API access is configured for this repository. Real reads and writes are enabled without per-job permission prompts; normal application sign-in is still required."
+      : document.querySelector('[name="testMutationMode"]').value
+        ? "This run explicitly intercepts or prohibits business writes. Tool approval does not override this choice."
+        : phases.length
+          ? "Persistent DEV business-write access is not configured. This staged workflow requires reviewed DEV access in Repository settings; a per-job write option or tool approval cannot unlock its write gate."
+          : "Persistent DEV business-write access is not configured. Configure reviewed access in Repository settings, or review the separate job write option under Run options. Tool approval alone never enables writes.";
+  document.querySelector("#live-validation-plan").textContent = phases.length
+    ? `Configured DEV sequence: ${phases.map(phase => `${phase.command} (in ${phase.workingDirectory})`).join(" → ")}. Business writes require a fresh synthetic pass and reviewed DEV access. Other environments and explicit read-only choices cannot run the write phase.`
+    : "Repository-defined validation; synthetic → business-write sequencing is not configured.";
   allowDevWritesInput.closest("label").hidden = persistentDevApi;
   allowPostRequestsInput.closest("label").hidden = persistentDevApi;
   const scope = repositoryReadiness?.postBaseEnvironments?.includes(environment) ? "base" : "endpoint";
@@ -1793,7 +1803,8 @@ function renderJob(job, currentActiveJob = job) {
     card.className = `stage ${gate.status === "not-applicable" ? "skipped" : gate.status}`;
     const heading = document.createElement("div");
     const title = document.createElement("strong");
-    title.textContent = gate.id;
+    title.textContent = gate.liveTestPhase === "synthetic" ? "1. Synthetic checks"
+      : gate.liveTestPhase === "business-write" ? "2. DEV business-write checks" : gate.id;
     const status = document.createElement("span");
     status.textContent = gate.status === "not-applicable" ? "Not applicable" : gate.status;
     heading.append(title, status);

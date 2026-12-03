@@ -248,12 +248,6 @@
             <input name="prestartFrontend" type="checkbox" checked>
             Warm React in parallel when a local job starts
           </label>
-          <label class="checkbox-row">
-            <input name="allowAllTools" type="checkbox">
-            Allow all tool commands for this run
-          </label>
-          <p id="dev-api-policy" class="guidance" hidden>DEV API access is configured for this repository. Real reads and writes are enabled without per-job permission prompts; normal application sign-in is still required.</p>
-          <p class="guidance">Privileged opt-in: reviewable tool requests can execute commands and change files without individual prompts. Organization policy, sensitive or escalated requests, sign-in, publication consent and required checks remain separate. This choice expires when the executor stops and is not inherited by retries or new jobs.</p>
           <fieldset>
             <legend>Intake</legend>
             <label><input type="radio" name="intakeSource" value="manual" checked> Enter manually</label>
@@ -341,6 +335,17 @@
           <p class="guidance">Video evidence records only the application journey and remains local under repository-owned Playwright artifact directories. Screenshots are still required for lightweight review evidence.</p>
           <p class="guidance">Playwright validation only skips source diagnosis, implementation, review, and pull-request work. It performs required profile setup, reuses browser authentication, starts required applications, and runs the focused browser journey.</p>
           </details>
+          <section aria-labelledby="live-validation-heading">
+            <h3 id="live-validation-heading">Live validation and execution access</h3>
+            <p id="live-validation-plan" class="guidance">Repository-defined validation; no staged commands configured.</p>
+            <p id="dev-api-policy" class="guidance" hidden></p>
+            <label class="checkbox-row">
+              <input name="allowAllTools" type="checkbox">
+              Allow eligible native tool requests automatically for this run
+            </label>
+            <p class="guidance">Reviewed at submission, before execution: commands and file changes may run without individual prompts. This is separate from DEV business-write access. Organization policy, sensitive or escalated requests, sign-in, publication consent and required checks remain separate. Expires when the executor stops; retries and new jobs do not inherit it.</p>
+            <p class="guidance">Configure staged npm scripts and reviewed DEV read/write access in Repository settings. Synthetic checks never authorize writes or prove saved business state.</p>
+          </section>
           <label><input type="checkbox" name="routineFileAccess" checked> Allow routine source access and checks for this job</label>
           <p class="guidance consent-summary">Secrets, external access and publication still need review.</p>
           <details class="help-note">

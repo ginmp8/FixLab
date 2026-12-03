@@ -2178,6 +2178,50 @@ test("dashboard exposes repository readiness through the running server", async 
   ).toBeVisible();
 });
 
+test("staged commands and native tool choice are visible before starting a job", async ({ page }) => {
+  const directory = mkdtempSync(join(tmpdir(), "fixlab-staged-ui-"));
+  let instance;
+  try {
+    const profile = JSON.parse(readFileSync(join(repository, ".github", "fixlab", "repository-profile.json"), "utf8"));
+    profile.browserAutomation.validationPhases = {
+      syntheticScript: "test:synthetic", businessWriteScript: "test:business"
+    };
+    mkdirSync(join(directory, ".github", "fixlab"), { recursive: true });
+    writeFileSync(join(directory, ".github", "fixlab", "repository-profile.json"), JSON.stringify(profile));
+    instance = createDashboardServer({
+      repository: directory, packageRoot, browserOpener() {},
+      executor() { throw new Error("Viewing a validation plan must never start work"); }
+    });
+    const address = await instance.listen({ port: await availablePort() });
+    await page.goto(address.url);
+    await expect(page.locator('[name="allowAllTools"]')).toBeVisible();
+    await expect(page.locator('[name="allowAllTools"]')).not.toBeChecked();
+    await expect(page.locator("#run-options")).not.toHaveAttribute("open");
+    await expect(page.locator("#live-validation-plan")).toContainText(
+      "npm run test:synthetic (in .) → npm run test:business (in .)");
+    await page.locator("#run-options > summary").click();
+    await page.locator("#target-environment").selectOption("dev");
+    await page.locator("#run-options > summary").click();
+    await expect(page.locator("#dev-api-policy")).toBeVisible();
+    await expect(page.locator("#dev-api-policy")).toContainText("Persistent DEV business-write access is not configured");
+    await expect(page.locator("#live-validation-plan")).toContainText("fresh synthetic pass");
+    await page.locator("#run-options > summary").click();
+    await page.locator('[name="testMutationMode"]').selectOption("none");
+    await page.locator("#run-options > summary").click();
+    await expect(page.locator("#dev-api-policy")).toContainText("explicitly intercepts or prohibits business writes");
+    const rejected = await page.request.post(`${address.url}/api/jobs`, {
+      data: { request: "Validate the configured phases.", mode: "playwright-only", targetEnvironment: "sit" }
+    });
+    expect(rejected.status()).toBe(400);
+    expect((await rejected.json()).error).toContain("requires selecting DEV before starting");
+    const status = await page.request.get(`${address.url}/api/status`);
+    expect((await status.json()).job).toBeNull();
+  } finally {
+    await instance?.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test("dashboard exposes multi-bug intake and resumable user input", async ({
   page
 }) => {

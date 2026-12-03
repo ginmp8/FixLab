@@ -231,6 +231,66 @@ eligible draft publication: all applicable gates keep their outcomes and
 remain required for full validation. Missing or stale local evidence blocks
 the draft, and profile/source changes require fresh verification.
 
+### Synthetic checks before DEV business writes
+
+In **Repository settings**, enable staged live validation and choose two
+existing npm scripts from the configured browser package. Review the profile
+change before applying it. Enabling these phases does not create test journeys,
+grant DEV writes, authenticate, or start a job. Both scripts must assert the requested behavior,
+not merely start an application, sign in, or capture a screenshot.
+
+The equivalent optional browser profile configuration is:
+
+```json
+{
+  "browserAutomation": {
+    "workingDirectory": "frontend",
+    "validationPhases": {
+      "syntheticScript": "test:synthetic",
+      "businessWriteScript": "test:business",
+      "timeoutSeconds": 600
+    }
+  }
+}
+```
+
+Define those npm scripts in the browser package first. Each may select a focused
+Playwright journey. This configuration adds two required, non-reusable
+dashboard-owned gates, including in Playwright-only mode:
+
+1. `live-synthetic` runs the synthetic script with
+   `FIXLAB_LIVE_TEST_PHASE=synthetic` and DEV mutation/selection modes set to
+   `intercepted`. Its reviewed fixture must intercept mutations; the guarded
+   real-write browser helper rejects this mode. This is not a network sandbox.
+2. `live-business-write` runs the business script only after a successful
+   synthetic command for the same source, profile and authentication-helper
+   revision. It requires an explicitly selected DEV environment, normal
+   authentication and separately reviewed persistent
+   `browserAutomation.dataSafety.devWrite.allowAll=true` access. Read-only or
+   intercepted job selections still prohibit this phase.
+
+Both use the existing `fixlab gate` command supplied by the owning dashboard.
+The business journey must write approved test records, capture their safe
+references, independently read back the expected business state, and retain
+actual assertions, request correlations, screenshots and permitted cleanup
+outcomes. Runner success proves only its implemented assertions; a synthetic
+pass or HTTP 200 never proves a real write persisted.
+
+Failed, cancelled, changed or recovered synthetic evidence cannot unlock writes.
+After a business command has been attempted, FixLab refuses to replay it in the
+same job, including after recovery. Its attempt is saved before launch; missing
+execution history or a persistence error blocks dispatch. Reconcile record state
+and any uncertain submission before starting a new reviewed job. Never automatically retry a
+non-idempotent submission. These phases do not enable SIT/PPE or production
+writes, waive managed permissions, or replace human sign-in.
+
+The new-job composer shows the configured commands and DEV access status before
+execution. Its separate **Allow eligible native tool requests automatically**
+choice uses the existing explicitly confirmed per-executor permission policy;
+it does not grant business writes, managed approvals or authentication. Existing
+jobs and their permissions are not changed. Direct `run`/`validate` cannot
+replace these dashboard-owned phases; use `fixlab dashboard` or `fixlab chat`.
+
 ### API-only validation
 
 To avoid running unrelated frontend checks for internal API changes, add an

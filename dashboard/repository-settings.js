@@ -7,7 +7,7 @@ import { safeRuntimeText } from "./runtime-requests.js";
 import { configuredWorkflow } from "./workflow-policy.js";
 import { apiAuthenticationConfiguration } from "./api-authentication.js";
 import { resolveLinkedApplications } from "./linked-applications.js";
-import { validationGates } from "./validation-gates.js";
+import { validationGates, stagedLiveValidationGates } from "./validation-gates.js";
 import { persistentDevApiConfiguration } from "./dev-post.js";
 
 export { localRepository };
@@ -30,6 +30,9 @@ export const REPOSITORY_SETTING_FIELDS = [
   { key: "backendHealthUrl", label: "What is the backend's local health URL?", type: "text", when: "backendEnabled" },
   { key: "browserDirectory", label: "Where should Playwright run?", type: "text" },
   { key: "browserCommand", label: "Which command runs the browser tests?", type: "text" },
+  { key: "stagedLiveTests", label: "Run synthetic checks first, then DEV business-write validation using dashboard-owned commands?", type: "boolean" },
+  { key: "syntheticTestScript", label: "Which existing browser-package npm script runs synthetic assertions with real writes intercepted?", type: "text", when: "stagedLiveTests" },
+  { key: "businessWriteTestScript", label: "Which existing browser-package npm script tests DEV writes and independently verifies saved business state? Never use a setup-only command.", type: "text", when: "stagedLiveTests" },
   { key: "devApiEnabled", label: "Enable real DEV API reads and all writes once for this repository, without per-job permission prompts?", type: "boolean" },
   { key: "devApiOrigins", label: "Which exact DEV HTTPS API origins may React UI tests use? Separate multiple origins with commas.", type: "text", when: "devApiEnabled" },
   { key: "devApiScope", label: "What is the DEV API's full authentication scope? Never enter a token.", type: "text", when: "devApiEnabled" },
@@ -59,7 +62,8 @@ const portalInRepository = (profile) => profile.browserAutomation?.mode !== "api
   (profile.browserAutomation?.apiAuthentication?.role ??
     (profile.applications?.frontend ? "portal" : "consumer")) === "portal";
 const settingFields = (apiOnly, localPortal) => REPOSITORY_SETTING_FIELDS.filter((field) =>
-  !(apiOnly && (field.key.startsWith("frontend") || field.key.startsWith("devApi"))) &&
+  !(apiOnly && (field.key.startsWith("frontend") || field.key.startsWith("devApi") ||
+    ["stagedLiveTests", "syntheticTestScript", "businessWriteTestScript"].includes(field.key))) &&
   (!field.role || field.role === (localPortal ? "portal" : "consumer")));
 const sameApiGrant = (left, right) => left && right &&
   ["repository", "origin", "method", "path"].every((key) => left[key] === right[key]) &&
@@ -120,6 +124,9 @@ export function inspectRepositorySettings(repository) {
     backendHealthUrl: b.healthUrl ?? "http://127.0.0.1:5000/health",
     browserDirectory: browser.workingDirectory ?? f.workingDirectory ?? ".",
     browserCommand: browser.testCommand ?? "npx playwright test",
+    stagedLiveTests: browser.validationPhases !== undefined,
+    syntheticTestScript: browser.validationPhases?.syntheticScript ?? "",
+    businessWriteTestScript: browser.validationPhases?.businessWriteScript ?? "",
     devApiEnabled: browser.dataSafety?.devWrite?.allowAll === true,
     devApiOrigins: (browser.dataSafety?.devWrite?.origins ?? []).join(", "),
     devApiScope: browser.dataSafety?.devWrite?.scope ?? "",
@@ -270,6 +277,27 @@ function configuredProfile(root, original, values) {
     };
   }
   const configured = configuredApiAuthentication(root, original, profile, values, apiOnly);
+  if (!apiOnly && values.stagedLiveTests) {
+    configured.browserAutomation.validationPhases = {
+      ...original.browserAutomation?.validationPhases,
+      syntheticScript: values.syntheticTestScript,
+      businessWriteScript: values.businessWriteTestScript
+    };
+    const phases = stagedLiveValidationGates(configured);
+    const packagePath = setupPath(setupPath(root, browserDirectory), "package.json");
+    const info = lstatSync(packagePath);
+    if (!info.isFile() || info.size > 256 * 1024) {
+      throw new Error("Staged live validation requires a bounded browser package.json.");
+    }
+    const scripts = JSON.parse(readFileSync(packagePath, "utf8")).scripts;
+    if (phases.some(gate => typeof scripts?.[gate.args[1]] !== "string" ||
+        !safeRuntimeText(scripts[gate.args[1]], 2048) || !scripts[gate.args[1]].trim())) {
+      throw new Error("Define both reviewed npm scripts in the browser package before enabling staged validation.");
+    }
+  } else if (!apiOnly) {
+    delete configured.browserAutomation.validationPhases;
+  }
+  validationGates(configured);
   if (values.devApiEnabled) { persistentDevApiConfiguration(root, configured); }
   return configured;
 }

@@ -162,6 +162,42 @@ test("repository settings reject stale plans and never replace an active executo
   }
 });
 
+test("staged browser commands are reviewed, preserved and removable without replacing existing gates", () => {
+  const repository = fixture();
+  try {
+    applyRepositorySettings(plan(repository), "synthetic-settings-owner");
+    const path = join(repository, SETUP_PROFILE_PATH);
+    const profile = JSON.parse(readFileSync(path, "utf8"));
+    profile.validation.gates = [{ id: "existing-check", command: "node", args: ["check.mjs"],
+      workingDirectory: ".", timeoutSeconds: 30 }];
+    writeFileSync(path, JSON.stringify(profile));
+    writeFileSync(join(repository, "package.json"), JSON.stringify({ scripts: {
+      "test:synthetic": "playwright test synthetic.spec.mjs",
+      "test:business": "playwright test business-write.spec.mjs"
+    } }));
+    const options = { stagedLiveTests: true, syntheticTestScript: "test:synthetic",
+      businessWriteTestScript: "test:business" };
+    const preview = plan(repository, options, false);
+    assert.deepEqual(preview.profile.browserAutomation.validationPhases, {
+      syntheticScript: "test:synthetic", businessWriteScript: "test:business"
+    });
+    assert.deepEqual(preview.profile.validation.gates, profile.validation.gates);
+    assert.equal(preview.profile.browserAutomation.dataSafety.devWrite, undefined,
+      "Configuring phases must never silently grant write access");
+    applyRepositorySettings(preview, "synthetic-settings-owner");
+    assert.equal(inspectRepositorySettings(repository).values.stagedLiveTests, true);
+    assert.deepEqual(plan(repository, {}, false).profile.browserAutomation.validationPhases,
+      preview.profile.browserAutomation.validationPhases);
+    assert.throws(() => plan(repository, { ...options, syntheticTestScript: "missing" }, false),
+      /Define both reviewed npm scripts/);
+    assert.throws(() => plan(repository, { ...options, businessWriteTestScript: "test:synthetic" }, false),
+      /distinct/);
+    const disabled = plan(repository, { stagedLiveTests: false }, false);
+    assert.equal(disabled.profile.browserAutomation.validationPhases, undefined);
+    assert.deepEqual(disabled.profile.validation.gates, profile.validation.gates);
+  } finally { rmSync(repository, { recursive: true, force: true }); }
+});
+
 test("API-only repository settings never add a frontend or browser and retain backend safety", () => {
   const repository = fixture();
   try {

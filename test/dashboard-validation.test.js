@@ -64,6 +64,140 @@ function apiFixture() {
   return { repository, profile };
 }
 
+function stagedFixture() {
+  const { repository, profile } = fixture();
+  profile.environments = ["dev"];
+  profile.browserAutomation = {
+    workingDirectory: ".",
+    validationPhases: { syntheticScript: "test:synthetic", businessWriteScript: "test:business" },
+    testSynthesis: { enabled: true, defaultDataSource: "non-production-approved", mutationMode: "approved-write" },
+    dataSafety: { productionAllowed: false, devWrite: {
+      allowAll: true, origins: ["https://api.dev.example.test"],
+      scope: "api://fixture/write", sessionHelper: "session.mjs"
+    } }
+  };
+  writeFileSync(join(repository, ".gitignore"), "session.mjs\n");
+  writeFileSync(join(repository, "session.mjs"), "throw new Error('Runner policy must not authenticate');");
+  writeFileSync(join(repository, "package.json"), JSON.stringify({ scripts: {
+    "test:synthetic": 'node -e "process.exit(process.env.FIXLAB_LIVE_TEST_PHASE === \'synthetic\' && process.env.FIXLAB_DEV_API_MUTATION_MODE === \'intercepted\' && process.env.FIXLAB_DEV_API_SELECTED_MUTATION_MODE === \'intercepted\' ? 0 : 7)"',
+    "test:business": 'node -e "process.exit(process.env.FIXLAB_LIVE_TEST_PHASE === \'business-write\' && process.env.FIXLAB_DEV_API_MUTATION_MODE === \'approved-write\' ? 0 : 9)"'
+  } }));
+  writeFileSync(join(repository, ".github", "fixlab", "repository-profile.json"), JSON.stringify(profile));
+  const environment = { FIXLAB_DEV_API_ENVIRONMENT: "DEV", FIXLAB_DEV_API_MUTATION_MODE: "approved-write",
+    FIXLAB_DEV_API_SELECTED_MUTATION_MODE: "" };
+  return { repository, profile, environment };
+}
+
+test("staged DEV commands require real ordered runner results and never replay business writes", async () => {
+  const { repository, profile, environment } = stagedFixture();
+  try {
+    const session = new ValidationSession(repository, profile, "playwright-only", { advisory: true });
+    assert.deepEqual(session.gates.map(gate => gate.id), ["live-synthetic", "live-business-write"]);
+    assert.equal(session.summary().fullValidationPassed, false);
+    await assert.rejects(session.run("live-business-write", repository, profile, {
+      environment, spawn() { assert.fail("Blocked writes must not start a child process"); }
+    }), /fresh successful synthetic/);
+    assert.equal(session.summary().gates[1].status, "blocked");
+    const synthetic = await session.run("live-synthetic", repository, profile, { environment });
+    assert.equal(synthetic.status, 0, synthetic.summary);
+    assert.equal(session.summary().fullValidationPassed, false);
+    let recorded = false;
+    const written = await session.run("live-business-write", repository, profile, {
+      environment, onBusinessWriteStart() {
+        assert.equal(session.executedGates().gates.find(gate => gate.id === "live-business-write").status, "running");
+        recorded = true;
+      }
+    });
+    assert.equal(written.status, 0, written.summary);
+    assert.equal(recorded, true);
+    assert.equal(session.verify().fullValidationPassed, true);
+    await assert.rejects(session.run("live-business-write", repository, profile, {
+      environment, spawn() { assert.fail("A completed business command must not be replayed"); }
+    }), /already attempted/);
+    assert.equal(session.summary().gates[1].status, "passed");
+    writeFileSync(join(repository, "session.mjs"), "// Changed ignored helper");
+    assert.ok(session.verify().gates.every(gate => gate.status === "stale"));
+  } finally { rmSync(repository, { recursive: true, force: true }); }
+});
+
+test("staged business attempts survive recovery and missing history never authorizes a replay", async () => {
+  const { repository, profile, environment } = stagedFixture();
+  try {
+    for (const status of ["running", "passed", "failed", "cancelled", "stale"]) {
+      const session = new ValidationSession(repository, profile, "playwright-only", {
+        history: { complete: true, gates: [{ id: "live-business-write", status }] }
+      });
+      await assert.rejects(session.run("live-business-write", repository, profile, {
+        environment, spawn() { assert.fail("Recovered attempts must never dispatch again"); }
+      }), /already attempted/);
+    }
+    const unknown = new ValidationSession(repository, profile, "playwright-only", { history: null });
+    await assert.rejects(unknown.run("live-business-write", repository, profile, { environment }),
+      /history is unavailable/);
+  } finally { rmSync(repository, { recursive: true, force: true }); }
+});
+
+test("staged writes reject failed, changed and recovered synthetic proof", async (t) => {
+  for (const change of ["failed", "source", "helper", "recovered"]) {
+    await t.test(change, async () => {
+      const { repository, profile, environment } = stagedFixture();
+      try {
+        if (change === "failed") {
+          const path = join(repository, "package.json");
+          const pkg = JSON.parse(readFileSync(path, "utf8"));
+          pkg.scripts["test:synthetic"] = 'node -e "process.exit(7)"';
+          writeFileSync(path, JSON.stringify(pkg));
+        }
+        let session = new ValidationSession(repository, profile, "playwright-only");
+        const result = await session.run("live-synthetic", repository, profile, { environment });
+        assert.equal(result.status, change === "failed" ? 7 : 0, result.summary);
+        if (change === "source") { writeFileSync(join(repository, "source.txt"), "changed"); }
+        if (change === "helper") { writeFileSync(join(repository, "session.mjs"), "// Changed helper revision"); }
+        if (change === "recovered") {
+          session = new ValidationSession(repository, profile, "playwright-only", { history: session.executedGates() });
+        }
+        await assert.rejects(session.run("live-business-write", repository, profile, {
+          environment, spawn() { assert.fail("Unverified synthetic proof must not unlock writes"); }
+        }), /fresh successful synthetic/);
+        assert.equal(session.summary().fullValidationPassed, false);
+      } finally { rmSync(repository, { recursive: true, force: true }); }
+    });
+  }
+});
+
+test("staged writes preserve explicit environment, read-only and DEV approval boundaries", async () => {
+  const { repository, profile, environment } = stagedFixture();
+  try {
+    const session = new ValidationSession(repository, profile, "playwright-only");
+    const io = { spawn() { assert.fail("An unauthorized command must not run"); } };
+    await assert.rejects(session.run("live-synthetic", repository, profile, {
+      ...io, environment: { ...environment, FIXLAB_DEV_API_ENVIRONMENT: "sit" }
+    }), /explicit DEV/);
+    for (const selected of ["none", "intercepted"]) {
+      await assert.rejects(session.run("live-business-write", repository, profile, {
+        ...io, environment: { ...environment, FIXLAB_DEV_API_SELECTED_MUTATION_MODE: selected }
+      }), /read-only or intercepted/);
+    }
+    profile.browserAutomation.dataSafety.devWrite.allowAll = false;
+    writeFileSync(join(repository, ".github", "fixlab", "repository-profile.json"), JSON.stringify(profile));
+    const noAccess = new ValidationSession(repository, profile, "playwright-only");
+    await assert.rejects(noAccess.run("live-business-write", repository, profile, { ...io, environment }),
+      /Configure reviewed persistent DEV API access/);
+    for (const invalid of [
+      { syntheticScript: "test;write", businessWriteScript: "test:business" },
+      { syntheticScript: "same", businessWriteScript: "same" },
+      { syntheticScript: "test:a", businessWriteScript: "test:b", timeoutSeconds: 0 }
+    ]) {
+      assert.throws(() => validationGates({ ...profile, browserAutomation: {
+        ...profile.browserAutomation, validationPhases: invalid
+      } }), /validationPhases|validation gate/);
+    }
+    assert.throws(() => validationGates({ ...profile, validation: { liveTestsRequired: false } }), /unit-only/);
+    assert.throws(() => validationGates({ ...profile,
+      browserAutomation: { ...profile.browserAutomation, mode: "api" } }), /API-only/);
+  } finally { rmSync(repository, { recursive: true, force: true }); }
+});
+
 function automaticFixture() {
   const { repository, profile } = apiFixture();
   delete profile.validation.apiOnly;

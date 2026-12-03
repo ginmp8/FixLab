@@ -2004,6 +2004,27 @@ for (const runtime of ["agency", "copilot"]) {
   });
 }
 
+test("direct run and validate preserve dashboard-owned staged validation", () => {
+  const repository = mkdtempSync(join(tmpdir(), "fixlab-cli-staged-"));
+  try {
+    assert.equal(run(["init", repository], repository).status, 0);
+    const path = join(repository, ".github", "fixlab", "repository-profile.json");
+    const profile = JSON.parse(readFileSync(path, "utf8"));
+    profile.browserAutomation.validationPhases = {
+      syntheticScript: "test:synthetic", businessWriteScript: "test:business"
+    };
+    writeFileSync(path, JSON.stringify(profile));
+    for (const args of [
+      ["run", repository, "--", "Validate the configured journey."],
+      ["validate", repository, "--pr", "123"]
+    ]) {
+      const result = run(args, repository);
+      assert.equal(result.status, 1);
+      assert.match(result.stderr, /requires dashboard-owned gate execution/);
+    }
+  } finally { rmSync(repository, { recursive: true, force: true }); }
+});
+
 test("direct run and validate cannot bypass production database job-bound proof", () => {
   const repository = mkdtempSync(join(tmpdir(), "fixlab-cli-production-"));
   try {

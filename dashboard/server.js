@@ -57,7 +57,7 @@ import { portalApiProofRevision } from "./portal-api-proof.js";
 import { prepareSharedWorktree, reviewSharedWorktree, sharedWorktreeConfig, sharedWorktreeGuidance, stashReviewedSharedWorktree, verifySharedWorktreeBranch } from "./shared-worktree.js";
 import { compactControlResult, conversationOperations } from "./conversation-operations.js";
 const windowsOwnedTrees = new WeakMap();
-import { ValidationSession, validationGates, selectedValidationGates, defaultValidationIntent } from "./validation-gates.js";
+import { ValidationSession, validationGates, stagedLiveValidationGates, selectedValidationGates, defaultValidationIntent } from "./validation-gates.js";
 import { repositoryState } from "../bin/structured-command.js";
 import { readTicketAutomationHistory, readTicketAutomationTitles, reviewInterruptedTicket, reconcileInterruptedTicket, reviewTicketHandoff } from "./ticket-automation.js";
 import { sanitizeCommandOutput } from "../bin/structured-command.js";
@@ -1149,6 +1149,10 @@ export function inspectRepository(repository) {
       postBaseSetupErrors: postBases.errors,
       devApiConfigured: devApi.configured,
       devApiSetupError: devApi.error,
+      liveValidationPhases: stagedLiveValidationGates(profile).map(gate => ({
+        id: gate.id, command: `${gate.command} ${gate.args.join(" ")}`,
+        workingDirectory: gate.workingDirectory
+      })),
       playwrightMode: profile.browserAutomation?.mode ?? "browser",
       profilePath,
       environments: configuredValidationEnvironments(profile),
@@ -4160,6 +4164,13 @@ export function createDashboardServer({
     persistDashboardState();
   }
 
+  function recordBusinessWriteStart() {
+    persistDashboardState();
+    if (dashboardHistoryWarning) {
+      throw new Error("Business-write execution cannot start until its attempt is durably recorded in dashboard history.");
+    }
+  }
+
   function archiveJob(job) {
     if (!job || completedJobs.some((entry) => entry.id === job.id)) {
       return;
@@ -4562,6 +4573,7 @@ Code work remains parallel in separate owned checkouts. Local-stack/live-test ga
   node "${join(packageRoot, "bin", "fixlab.js")}" gate --port ${server.address().port} --job ${job.id} --gate <id> --repository "${resolvedRepository}"
 - Required gate IDs: ${validation.gates.filter((gate) => gate.required).map((gate) => gate.id).join(", ") || "none"}.
 - Optional gate IDs: ${validation.gates.filter((gate) => !gate.required).map((gate) => gate.id).join(", ") || "none"}. Optional means runnable, not passed.
+${validation.gates.some(gate => gate.liveTestPhase) ? "- Staged DEV validation: run live-synthetic through the dashboard first, with real mutations intercepted. Only its fresh successful executor result unlocks live-business-write for the same checkout/profile/helper revision. Then use that gate for real DEV test-record writes and independent saved-state assertions. Both npm scripts must contain scenario assertions, not just setup or sign-in. Record IDs, request correlations, actual screenshots and permitted cleanup outcomes without credentials or raw business data. Synthetic results never prove backend writes. Do not execute these scripts outside their gates, change read-only selections, claim stage markers as proof, or replay business writes after an uncertain/failed attempt; reconcile the outcome before a new reviewed job." : ""}
 - These operations return compact structured evidence. Do not run the same required commands separately.
 - Validation intent: ${job.validationSession.validationIntent ?? "full"}. ${job.validationSession.advisory ? "Efficient delivery separates applicability from publication requirements. Broad unit tests and optional builds run only by saved preference or explicit selection. Explicit required: true gates still run before publication." : "Full runs every configured gate."} Affected uses explicit profile policies or conservative automatic component mappings; the dashboard, not the agent, determines applicability from the complete Git diff.
 - Invoke the configured gates after changes. An excluded gate returns NOT APPLICABLE, never PASS. Do not run its command separately or claim that it passed.
@@ -5507,7 +5519,8 @@ Code work remains parallel in separate owned checkouts. Local-stack/live-test ga
           body.gateId,
           body.repository,
           loadRepositoryProfile(resolvedRepository),
-          { jobId: job.id, environment: { FIXLAB_HELPER_ROOT: packageRoot,
+          { jobId: job.id, onBusinessWriteStart: recordBusinessWriteStart,
+            environment: { FIXLAB_HELPER_ROOT: packageRoot,
             FIXLAB_REPOSITORY: resolvedRepository, FIXLAB_DEV_API_ENVIRONMENT: job.targetEnvironment ?? "",
             FIXLAB_DEV_API_MUTATION_MODE: job.testEvidence.mutationMode,
             FIXLAB_DEV_API_SELECTED_MUTATION_MODE: job.testEvidence.selectedMutationMode ?? "" } }
@@ -5584,7 +5597,13 @@ Code work remains parallel in separate owned checkouts. Local-stack/live-test ga
             for (const gate of gates) {
               if (operation.cancelled) {break;}
               const result = await job.validationSession.run(gate.id, resolvedRepository,
-                loadRepositoryProfile(resolvedRepository), { jobId: job.id });
+                loadRepositoryProfile(resolvedRepository), {
+                  jobId: job.id, onBusinessWriteStart: recordBusinessWriteStart, environment: {
+                  FIXLAB_HELPER_ROOT: packageRoot, FIXLAB_REPOSITORY: resolvedRepository,
+                  FIXLAB_DEV_API_ENVIRONMENT: job.targetEnvironment ?? "",
+                  FIXLAB_DEV_API_MUTATION_MODE: job.testEvidence.mutationMode,
+                  FIXLAB_DEV_API_SELECTED_MUTATION_MODE: job.testEvidence.selectedMutationMode ?? ""
+                } });
               pushLog(job, { index: job.nextLogIndex, timestamp: new Date().toISOString(),
                 stream: "dashboard", message: result.summary });
               recordJobMetric(job);
@@ -7374,6 +7393,10 @@ Code work remains parallel in separate owned checkouts. Local-stack/live-test ga
             repositoryProfile.browserAutomation?.mode !== "api" &&
             repositoryProfile.validation?.liveTestsRequired !== false) {
           targetEnvironment = allowedEnvironments[0];
+        }
+        if (stagedLiveValidationGates(repositoryProfile).length && !skipLiveTests && !deferValidation &&
+            !/^dev$/iu.test(targetEnvironment)) {
+          throw new Error("Staged synthetic and business-write validation requires selecting DEV before starting the job.");
         }
         if (body.allowDevWrites === true && targetEnvironment.toLowerCase() !== "dev") {
           throw new Error("Broad DEV writes are available only for an explicitly selected DEV environment.");

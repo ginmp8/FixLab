@@ -1114,6 +1114,10 @@ function launch(repository, request, runtime, targetEnvironment = "", model = ""
     console.error("Production-backed API jobs require dashboard-owned, fresh job-bound authentication and the database read-only check. Use fixlab dashboard or fixlab chat; direct run/validate does not grant production access.");
     return 1;
   }
+  if (profile.browserAutomation?.validationPhases !== undefined) {
+    console.error("Staged synthetic and DEV business-write validation requires dashboard-owned gate execution. Use fixlab dashboard or fixlab chat; direct run/validate cannot skip phase dependencies.");
+    return 1;
+  }
   if (profile.worktreeSetup?.mode === "shared" && !readOnly &&
       !(choices.ticketAutomation && choices.ownedTicketSnapshot)) {
     console.error(
