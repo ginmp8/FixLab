@@ -184,7 +184,7 @@ export async function discoverSecurityEvidence(repository, profile, value, optio
       throw new Error("Security evidence comments exceeded their bound or had an invalid schema.");
     }
     const discussion = (comments.data?.comments ?? []).filter(comment =>
-      !comment.isDeleted && !/^\[Fixlab automation\b/iu.test(boundedText(comment.text).text));
+      !comment.isDeleted && !/^\[Fixlab automation\b/iu.test(sanitizeAzureDevOpsHtml(comment.text)));
     const bodies = [item.fields["System.Description"], item.fields["Microsoft.VSTS.TCM.ReproSteps"],
       item.fields["Microsoft.VSTS.Common.AcceptanceCriteria"]];
     const links = [...bodies, ...discussion.map(comment => comment.text),

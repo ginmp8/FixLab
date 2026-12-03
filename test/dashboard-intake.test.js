@@ -682,7 +682,7 @@ test("security discovery follows approved finding links but never downloads dash
           calls.push(url);
           assert.equal(new URL(url).hostname, "dev.azure.com");
           if (url.includes("/comments?")) {
-            return { comments: [{ text: "[FixLab automation old] https://dev.azure.com/example-org/Example%20Project/_workitems/edit/99" }] };
+            return { comments: [{ text: '[FixLab automation old] https://dev.azure.com/example-org/Example%20Project/_workitems/edit/99 password="synthetic-private-value"' }] };
           }
           return url.includes("/example-org/")
             ? { id: 42, fields: { "System.TeamProject": "Example Project", "System.Title": "Security finding", "System.Description":
