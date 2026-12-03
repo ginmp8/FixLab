@@ -859,8 +859,9 @@ retained; private credentials and browser state are not copied.
 The watcher preview includes the configured frontend, backend and browser restore
 commands. Before each fresh owned snapshot enters read-only review, the host runs
 only those commands through `fixlab prepare --application=<frontend|backend|browser>
---yes`. A ten-minute restore-command budget is divided between the configured
-applications, with bounded owned-process termination grace. Each application is
+--yes`. Each configured application has its own ten-minute restore-command budget,
+with bounded owned-process termination grace. Adding backend or browser setup does
+not shorten the frontend allowance. Each application is
 attempted independently, so a failed frontend restore cannot prevent backend setup.
 Application/browser startup, sign-in and onboarding are not requested.
 Restore directories must remain inside the owned snapshot, and its reviewed

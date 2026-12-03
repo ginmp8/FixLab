@@ -57,8 +57,9 @@ to run `fixlab prepare --application=<frontend|backend|browser> --yes` with that
 snapshot's reviewed restore commands and
 confined working directories. This is included in the watcher approval preview;
 it does not run onboarding, application/browser startup or sign-in. Setup has a
-ten-minute restore-command budget divided between configured applications, with
-bounded owned-process termination grace. Each restore gets an independent attempt;
+ten-minute restore-command budget per configured application, with bounded
+owned-process termination grace. Configuring additional applications does not
+shorten another application's allowance. Each restore gets an independent attempt;
 one missing folder, failure or timeout does not starve other applications.
 Setup records a separate passed/blocked prerequisite, not a passed test. Restore
 failures retain only bounded diagnostic codes in the review prompt; independent

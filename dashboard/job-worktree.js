@@ -237,7 +237,7 @@ async function restoreDependencies({ workspace, packageRoot, signal, approvedPro
   const lease = createExecutorLease(workspace.repository, `setup-${workspace.jobId}`, { worktree: true }).acquire(workspace.jobId);
   const outcomes = [];
   const diagnostics = new Set();
-  const commandTimeoutSeconds = Math.ceil(timeoutMs / steps.length / 1000);
+  const commandTimeoutSeconds = Math.ceil(timeoutMs / 1000);
   let quiescent = true;
   try {
     for (const step of steps) {

@@ -327,6 +327,46 @@ test("dependency preparation force-stops a POSIX restore that ignores graceful t
     } finally { rmSync(f.root, { recursive: true, force: true }); }
   });
 
+test("each configured dependency restore retains the full per-application timeout", async t => {
+  const f = fixture();
+  try {
+    f.profile.applications = { frontend: { workingDirectory: "." }, backend: { workingDirectory: "." } };
+    f.profile.validation = { commands: {
+      frontendRestore: "node restore-fixture.cjs",
+      backendRestore: "node restore-fixture.cjs",
+      browserRestore: "node restore-fixture.cjs"
+    } };
+    writeFileSync(join(f.source, SETUP_PROFILE_PATH), JSON.stringify(f.profile));
+    const workspace = prepareJobWorktree({ repository: f.source, jobId: randomUUID() });
+    const packageRoot = join(f.root, "helper");
+    mkdirSync(join(packageRoot, "bin"), { recursive: true });
+    writeFileSync(join(packageRoot, "bin", "fixlab.js"), `
+      const application = process.argv.find(arg => arg.startsWith('--application='))?.split('=')[1];
+      if (!['frontend', 'backend', 'browser'].includes(application)) process.exit(8);
+      const fs = require('node:fs');
+      fs.mkdirSync('node_modules', {recursive:true});
+      fs.writeFileSync(require('node:path').join('node_modules', application), 'restored');
+    `);
+    const deadlines = [];
+    const setTimer = globalThis.setTimeout;
+    // Observe the requested deadlines without relying on process startup speed.
+    t.mock.method(globalThis, "setTimeout", (callback, milliseconds, ...args) => {
+      deadlines.push(milliseconds);
+      return setTimer(callback, 60000, ...args);
+    });
+    const result = await restoreJobWorktree({
+      workspace, packageRoot, dependenciesOnly: true, timeoutMs: 9000
+    });
+    assert.equal(result.ready, true, result.message);
+    assert.deepEqual(deadlines, [9000, 9000, 9000]);
+    for (const application of ["frontend", "backend", "browser"]) {
+      assert.equal(readFileSync(join(workspace.repository, "node_modules", application), "utf8"), "restored");
+    }
+    createExecutorLease(workspace.repository, "verified-setup-successor", { worktree: true })
+      .acquire(workspace.jobId).release();
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
 test("a failed frontend restore does not prevent independent backend preparation", async () => {
   const f = fixture();
   try {
