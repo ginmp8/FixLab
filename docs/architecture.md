@@ -97,6 +97,16 @@ analysis; only `needs-fix` continues in the same session, retaining its comparis
 through authentication pauses. A deployment gap requires a known, different
 deployed commit. Profile/helper approval, ordinary authentication, read-only
 business-data access and normal publication gates remain unchanged.
+An `unknown` version comparison retains the agent's evidence-backed summary
+instead of prepending generic uncertainty that obscures the finding. It still
+cannot enter the fix/PR phase. For security findings, the reporting prompt
+requires the advisory's explicit remediation or dismissal condition, the
+observed usage that matches it, and why that does or does not justify a source
+change. Indirect usage or a dismissed alert alone is insufficient. A supported
+no-code recommendation remains distinct from an existing source fix,
+deployment, scanner clearance or work-item closure; feedback names the next
+authorized reconciliation action and preserves missing evidence and actual
+validation limits.
 The fix handoff explicitly ends only the completed review phase's source/PR
 prohibitions; it does not widen runtime permissions. Agency resumes retain its
 own `--session-id` as well as the underlying Copilot `--resume` identity.

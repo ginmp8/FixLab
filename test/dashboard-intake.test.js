@@ -199,7 +199,7 @@ test("new watcher tickets fetch newer target commits without changing an active 
     assert.deepEqual(history.attempts.map(entry => entry.latestCommit).sort(), [f.target, next].sort());
     assert.match(f.posted[0].text, /Deployment gap identified/u);
     assert.ok(f.posted[0].text.includes(f.startup) && f.posted[0].text.includes(f.target));
-    assert.match(f.posted[1].text, /Latest target code reviewed/u);
+    assert.match(f.posted[1].text, /Next ticket uses the newer target/u);
     assert.doesNotMatch(f.posted[1].text, /Deployed (?:version|commit).*unknown|No approved deployment metadata/u);
     assert.ok(history.attempts.some(entry => entry.versionComparison?.latestCommit === next &&
       entry.versionComparison.deployedCommit === null &&
@@ -244,7 +244,7 @@ test("a failed ticket fetch never falls back to an old ref and remains retryable
 });
 
 test("version review verifies latest code when deployment is unavailable without repeating deployment warnings", async () => {
-  for (const [finding, deployed] of [["already-fixed", true], ["already-fixed", false], ["unknown", false]]) {
+  for (const [finding, deployed] of [["already-fixed", true], ["already-fixed", false], ["unknown", false], ["unknown", true]]) {
     let calls = 0;
     const result = await executeVersionedTicketAgent({
       workspace: { baseCommit: "b".repeat(40) }, prompt: "Bounded synthetic ticket request.",
@@ -266,8 +266,11 @@ test("version review verifies latest code when deployment is unavailable without
     assert.equal(calls, 1);
     assert.equal(result.outcome, "analysis");
     assert.equal(result.pullRequestId, undefined);
-    assert.match(result.summary, deployed ? /Deployment gap/
-      : finding === "already-fixed" ? /existing fix.*latest target code/u : /Latest target code reviewed/u);
+    if (finding === "unknown") {
+      assert.equal(result.summary, "Compared incident evidence with the pinned source.");
+    } else {
+      assert.match(result.summary, deployed ? /Deployment gap/ : /existing fix.*latest target code/u);
+    }
     if (!deployed) {
       assert.equal(result.versionComparison.deployedCommit, null);
       assert.doesNotMatch(result.summary, /Deployed version unknown|Deployment gap/u);
@@ -293,6 +296,52 @@ test("version review verifies latest code when deployment is unavailable without
     }), /pinned target commit|deployment\/comparison evidence/u);
     assert.equal(enteredFix, false);
   }
+});
+
+test("security advisory reasoning leads feedback without claiming a fix or entering the fix phase", async () => {
+  const f = ticketFixture({ readable: true });
+  const summary = "No source upgrade is justified: the advisory permits dismissal for indirect development use, which matches the reviewed lockfile. Reconcile the dismissed alert with the active work item.";
+  let executions = 0;
+  f.item.title = "Review a dependency security advisory";
+  f.client.verifyDraft = async () => assert.fail("A no-code recommendation must not publish a PR.");
+  try {
+    await f.run({ execute: async ({ workspace, request, onComparison }) => {
+      assert.match(request, /Connect the advisory's explicit remediation or dismissal conditions to observed usage/u);
+      assert.match(request, /A dismissed alert or an indirect dependency alone does not justify a no-code recommendation/u);
+      return executeVersionedTicketAgent({
+        workspace, prompt: request, onComparison,
+        onPhase() { assert.fail("An unknown comparison must not enter the fix phase."); },
+        execute: async ({ mode }) => {
+          executions++;
+          assert.equal(mode, "validate-only");
+          return {
+            outcome: "analysis", summary,
+            versionComparison: { latestCommit: workspace.baseCommit, finding: "unknown",
+              evidence: "The advisory's indirect-use condition matches the development-only lockfile entry; no source fix was identified." },
+            report: {
+              rootCause: "The advisory supports a no-code recommendation for the observed usage, not a claim that code was fixed.",
+              evidence: ["Advisory: indirect development use permits dismissal.", "package-lock.json:42: the affected package is indirect and development-only."],
+              changesMade: ["None; no dependency, PR or work-item state changes."],
+              validation: ["Lockfile inspected; tests, deployment and scanner clearance not verified."],
+              nextSteps: ["Reconcile the scanner's dismissal with the active work item through its authorized owner."]
+            }
+          };
+        }
+      });
+    } });
+    assert.equal(executions, 1);
+    assert.equal(f.posted.length, 1);
+    assert.match(f.posted[0].text, /\| What happened \| No source upgrade is justified: the advisory permits dismissal/u);
+    assert.match(f.posted[0].text, /indirect and development-only/u);
+    assert.match(f.posted[0].text, /tests, deployment and scanner clearance not verified/u);
+    assert.match(f.posted[0].text, /Reconcile the scanner's dismissal/u);
+    assert.doesNotMatch(f.posted[0].text, /required change remains unconfirmed|An existing fix was identified/u);
+    const attempt = readTicketAutomationHistory(f.repository).attempts[0];
+    assert.equal(attempt.summary, summary);
+    assert.equal(attempt.versionComparison.finding, "unknown");
+    assert.equal(attempt.outcome, "analysis");
+    assert.equal(f.item.state, "Active");
+  } finally { f.cleanup(); }
 });
 
 test("owned ticket phases review setup in the assigned snapshot without requesting source-clone access", async () => {
