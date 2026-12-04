@@ -47,6 +47,17 @@ for a decision or stopping a stage. A completed concurrent tool settles only its
 own request; denial, managed policy, sign-in and write approvals remain separate.
 The MCP status tool exposes the same snapshot semantics to connected clients.
 
+Fresh and resumed native executor prompts also distinguish the legacy
+`canReviewPermissions` pending-folder-review flag from live runtime bridge
+availability. An empty request list does not disable native questions or
+permission review. Safe-recovery feedback retains the denial and directs the
+agent to ask a live question about a materially different, non-executing scoped
+proposal when an owner decision is needed, rather than ending solely because
+no review is pending. Question answers grant no tool permissions and do not
+supersede denials; the existing identity-bound source-edit review flow, managed
+policy, authentication and business-write controls remain authoritative.
+Reporting-only correction remains tool-free and does not receive this guidance.
+
 The optional `fixlab watch` entry point polls explicitly tagged ADO work items
 assigned to the authenticated Azure DevOps user (`@Me`)
 under reviewed application area paths. It derives repository authority from the

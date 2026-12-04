@@ -26,12 +26,28 @@ const permissionBlockReasons = {
   "control-characters": "The details contain unsupported control characters. Use an existing reviewed runner/helper; do not encode or repackage this operation."
 };
 
+export const NATIVE_RUNTIME_REVIEW_GUIDANCE =
+  "Native runtime review is available through the live permission and user-question bridges for this executor. " +
+  "Dashboard canReviewPermissions is only a pending legacy folder-review indicator; false or an empty request list " +
+  "does not mean these bridges are unavailable. Await outstanding tools and re-read the same instance/job/request " +
+  "before treating a permission snapshot as a blocker. Respect every earlier denial: never retry, reconstruct, " +
+  "split or repackage its operation, recover hidden details, or infer approval from existing file trust. " +
+  "Continue independent authorized work. If a materially different safe proposal needs an owner decision, " +
+  "present its purpose, exact scope and remaining restrictions through the live user-question tool before ending " +
+  "the stage merely because no review is pending. This is a non-executing proposal, not a permission grant. " +
+  "A question answer never supplies a native permission decision, and Allow all never answers a question. " +
+  "Neither supersedes an earlier denial or bypasses managed policy, sign-in or business-write controls. " +
+  "Use the existing identity-bound source-edit " +
+  "review flow when offered; do not invent a replacement approval. If no safe proposal exists or the owner " +
+  "declines it, report the exact blocker without repeating the request.";
+
 const SAFE_RECOVERY_GUIDANCE =
   "Do not replay, encode, conceal, split or repackage the rejected operation to evade review. " +
   "Reuse existing reviewed repository-owned tests, configured runner commands and authentication helpers. " +
   "Do not create or modify credential-handling code as a workaround. Keep completed evidence and existing failures. " +
   "Human sign-in, managed policy and normal permissions remain required. This grants no new file access, " +
-  "external writes or publication. If a safe prerequisite is unavailable, explain the exact blocker and stop that stage.";
+  "external writes or publication. If a safe prerequisite is unavailable, explain the exact blocker. " +
+  NATIVE_RUNTIME_REVIEW_GUIDANCE;
 
 export const PERMISSION_RECOVERY_GUIDANCE =
   "The user denied this exact operation and requested safe recovery of the blocked stage. " +
