@@ -162,7 +162,9 @@ keys or dangling assignments. Oversized command lines retain only a bounded
 eight-character scheme recognizer and authority flag while discarding chunks,
 so a URL beginning inside the oversized line cannot expose its next-line tail.
 Bearer/Basic prefixes are recognized before quoted or container values, including
-after a separately captured header. Oversized fragments advance the same bounded
+after a separately captured header. Standalone and valid serialized quoted
+schemes use the same redaction patterns.
+Oversized fragments advance the same bounded
 syntax state with output suppressed and without invented chunk-boundary newlines.
 The oversized line receives one explicit omission marker; a continuing value
 stays hidden until its real closing delimiter, and subsequent diagnostics remain

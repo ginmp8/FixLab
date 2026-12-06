@@ -157,6 +157,8 @@ test("structured execution keeps compact diagnostics and redacted evidence", asy
             `console.log(${JSON.stringify('token:\n"safe", password:\nlater-dangling-private')});`,
             `console.log(${JSON.stringify('Authorization: Bearer "start\nscheme-quoted-private"')});`,
             `console.log(${JSON.stringify('Authorization:\nBasic "start\npending-scheme-quoted-private"')});`,
+            `console.log(${JSON.stringify('Basic "start\nstandalone-scheme-private"')});`,
+            `console.log(${JSON.stringify(JSON.stringify('Bearer "serialized-scheme-private"'))});`,
             "console.log('Safe local http://localhost:3000');",
             "console.log('Readable after local address.');",
             `console.log(${JSON.stringify('"AccountKey"\nReadable diagnostic after a key discussion')});`,
@@ -230,7 +232,7 @@ test("structured execution keeps compact diagnostics and redacted evidence", asy
     );
     assert.doesNotMatch(
       stdoutEvidence,
-      /super-secret-value|bearer-secret-value|json-secret-value|encoded-account-private-value|encoded-access-private-value|encoded-nested-private-value|url-tab-private-value|pretty-account-private-value|split-access-private-value|chunk-access-private-value|json-tail-private-value|plain-tail-private-value|line-private-value|argument-line-private-value|key-separator-private-value|key-value-separator-private-value|url-line-private-value|scheme-line-private-value|auth-line-private-value|scheme-on-header-private-value|nested-container-private-value|nested-array-private-value|pending-container-private-value|quoted-continuation-private-value|quoted-last-private-value|quote-private|whitespace-continuation-private|later-field-private|closing-line-private|later-dangling-private|scheme-quoted-private/
+      /super-secret-value|bearer-secret-value|json-secret-value|encoded-account-private-value|encoded-access-private-value|encoded-nested-private-value|url-tab-private-value|pretty-account-private-value|split-access-private-value|chunk-access-private-value|json-tail-private-value|plain-tail-private-value|line-private-value|argument-line-private-value|key-separator-private-value|key-value-separator-private-value|url-line-private-value|scheme-line-private-value|auth-line-private-value|scheme-on-header-private-value|nested-container-private-value|nested-array-private-value|pending-container-private-value|quoted-continuation-private-value|quoted-last-private-value|quote-private|whitespace-continuation-private|later-field-private|closing-line-private|later-dangling-private|scheme-quoted-private|standalone-scheme-private|serialized-scheme-private/
     );
     assert.match(stdoutEvidence, /token=\[REDACTED\]/);
     assert.match(stdoutEvidence, /Authorization: \[REDACTED\]/);

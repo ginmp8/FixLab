@@ -27,7 +27,8 @@ const SECRET_PATTERN =
   /((?:"|')?(?:password|passwd|secret|token|authorization|bearer|cookie|client[-_]?secret|api[-_]?key|account[-_ \t]?key|access[-_ \t]?key)(?:"|')?\s*(?:=|:)\s*)(?:(?:bearer|basic)\s+)?(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;]+)/giu;
 const SECRET_ARGUMENT_PATTERN =
   /(--(?:password|passwd|secret|token|authorization|bearer|cookie|client-secret|api-key|account[-_]?key|access[-_]?key)\s+)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s]+)/giu;
-const AUTH_SCHEME_PATTERN = /(\b(?:bearer|basic)\s+)[^\s"',;]+/giu;
+const AUTH_SCHEME_PATTERN = /(\b(?:bearer|basic)\s+)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s"',;]+)/giu;
+const AUTH_SCHEME_PREFIX_PATTERN = /(\b(?:bearer|basic)\s+)/giu;
 const CREDENTIAL_URL_PATTERN = /(https?:\/\/[^: /]+:)[^@ ]+@/giu;
 
 function credentialJsonKey(token) {
@@ -103,7 +104,7 @@ function startingCredentialStructure(line, newline = true) {
   const canonical = line.replace(/"(?:\\.|[^"\\])*"/gu, (token, offset) =>
     /^\s*:/u.test(line.slice(offset + token.length)) ? credentialJsonKey(token) ?? token : token);
   let completedStructure = false;
-  for (const pattern of [SECRET_PATTERN, SECRET_ARGUMENT_PATTERN]) {
+  for (const pattern of [SECRET_PATTERN, SECRET_ARGUMENT_PATTERN, AUTH_SCHEME_PREFIX_PATTERN]) {
     for (const match of canonical.matchAll(pattern)) {
       const value = canonical.slice(match.index + match[1].length).trimStart();
       const state = continueCredentialStructure(value, null, undefined, newline);
