@@ -160,6 +160,15 @@ test("structured execution keeps compact diagnostics and redacted evidence", asy
             `console.log(${JSON.stringify('Basic "start\nstandalone-scheme-private"')});`,
             `console.log(${JSON.stringify(JSON.stringify('Bearer "serialized-scheme-private"'))});`,
             `console.log(${JSON.stringify(`password="https://reviewer:\n${"opaque\n".repeat(20)}some/path\noverflow-quoted-private\nend"\nReadable after quote overflow.`)});`,
+            `console.log(${JSON.stringify("ht\ttps://reviewer:scheme-tab-private@example.invalid")});`,
+            `console.log(${JSON.stringify(JSON.stringify("ht\ttps://reviewer:serialized-tab-private@example.invalid"))});`,
+            `console.log(${JSON.stringify("password=ht\ttps://reviewer:field-tab-private@example.invalid")});`,
+            `console.log(${JSON.stringify("--password ht\ttps://reviewer:argument-tab-private@example.invalid")});`,
+            `console.log(${JSON.stringify("Authorization: Bearer synthetic password:\nheader-dangling-private")});`,
+            `console.log(${JSON.stringify("Authorization: Bearer synthetic password\n:\nheader-key-private")});`,
+            `console.log(${JSON.stringify(JSON.stringify('Bearer "start\nserialized-stream-private"').replace("\\n", "\n"))});`,
+            `console.log(${JSON.stringify(`https://reviewer:\n${"opaque\n".repeat(15)}stream-limit-private@example.invalid/path\nReadable after URL line limit.`)});`,
+            `console.log(${JSON.stringify("Authorization: Bearer synthetic NormalLabel:\nReadable after non-secret header field.")});`,
             "console.log('Safe local http://localhost:3000');",
             "console.log('Readable after local address.');",
             `console.log(${JSON.stringify('"AccountKey"\nReadable diagnostic after a key discussion')});`,
@@ -233,9 +242,12 @@ test("structured execution keeps compact diagnostics and redacted evidence", asy
     );
     assert.doesNotMatch(
       stdoutEvidence,
-      /super-secret-value|bearer-secret-value|json-secret-value|encoded-account-private-value|encoded-access-private-value|encoded-nested-private-value|url-tab-private-value|pretty-account-private-value|split-access-private-value|chunk-access-private-value|json-tail-private-value|plain-tail-private-value|line-private-value|argument-line-private-value|key-separator-private-value|key-value-separator-private-value|url-line-private-value|scheme-line-private-value|auth-line-private-value|scheme-on-header-private-value|nested-container-private-value|nested-array-private-value|pending-container-private-value|quoted-continuation-private-value|quoted-last-private-value|quote-private|whitespace-continuation-private|later-field-private|closing-line-private|later-dangling-private|scheme-quoted-private|standalone-scheme-private|serialized-scheme-private|overflow-quoted-private/
+      /super-secret-value|bearer-secret-value|json-secret-value|encoded-account-private-value|encoded-access-private-value|encoded-nested-private-value|url-tab-private-value|pretty-account-private-value|split-access-private-value|chunk-access-private-value|json-tail-private-value|plain-tail-private-value|line-private-value|argument-line-private-value|key-separator-private-value|key-value-separator-private-value|url-line-private-value|scheme-line-private-value|auth-line-private-value|scheme-on-header-private-value|nested-container-private-value|nested-array-private-value|pending-container-private-value|quoted-continuation-private-value|quoted-last-private-value|quote-private|whitespace-continuation-private|later-field-private|closing-line-private|later-dangling-private|scheme-quoted-private|standalone-scheme-private|serialized-scheme-private|overflow-quoted-private|scheme-tab-private|serialized-tab-private|field-tab-private|argument-tab-private|header-dangling-private/
     );
     assert.match(stdoutEvidence, /token=\[REDACTED\]/);
+    assert.doesNotMatch(stdoutEvidence, /header-key-private|serialized-stream-private/u);
+    assert.doesNotMatch(stdoutEvidence, /stream-limit-private/u);
+    assert.match(stdoutEvidence, /Readable after URL line limit\./u);
     assert.match(stdoutEvidence, /Authorization: \[REDACTED\]/);
     assert.match(stdoutEvidence, /"token":\[REDACTED\]/);
     assert.match(stdoutEvidence, /"AccountKey":\[REDACTED\]/);
@@ -243,6 +255,7 @@ test("structured execution keeps compact diagnostics and redacted evidence", asy
     assert.match(stdoutEvidence, /Safe local http:\/\/localhost:3000\nReadable after local address\./u);
     assert.match(stdoutEvidence, /Safe final http:\/\/localhost:3000$/u);
     assert.match(stdoutEvidence, /Readable after quote overflow\./u);
+    assert.match(stdoutEvidence, /Readable after non-secret header field\./u);
     assert.match(stdoutEvidence, /"AccessKey":\[REDACTED\]/);
   } finally {
     rmSync(repository, { recursive: true, force: true });

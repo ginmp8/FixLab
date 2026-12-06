@@ -176,6 +176,12 @@ not replayed quote contents.
 URL normalization and omission affect display only: syntax state advances over
 the original lines, including when URL buffering overflows or discards a
 continuation. Replacement markers never erase quote/key state.
+Complete tab/CR/LF-split URL schemes are normalized before scalar redaction can
+erase their prefix. Dangling fields and keys are recognized from raw syntax even
+after a header; trailing identifier scans use at most 128 characters. Escaped
+quoted schemes inside wrapped serialized output retain the enclosing quote state.
+When a URL reaches its delimiter on the buffer-limit line, following diagnostics
+remain readable rather than inheriting a completed URL's omission state.
 Known ADO HTTP 401 failures invalidate the shared token even when optional
 comments or images return partial evidence with a warning. An operation stops
 subsequent image reads with that rejected token; already-issued parallel metadata

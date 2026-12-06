@@ -23,8 +23,10 @@ const EVIDENCE_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_TIMEOUT_SECONDS = 2_147_483;
 const HEADER_SECRET_PATTERN =
   /(\b(?:authorization|proxy-authorization|cookie|set-cookie)\s*:\s*).+$/gimu;
-const SECRET_PATTERN =
-  /((?:"|')?(?:password|passwd|secret|token|authorization|bearer|cookie|client[-_]?secret|api[-_]?key|account[-_ \t]?key|access[-_ \t]?key)(?:"|')?\s*(?:=|:)\s*)(?:(?:bearer|basic)\s+)?(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;]+)/giu;
+const SECRET_PREFIX_PATTERN =
+  /((?:"|')?(?:password|passwd|secret|token|authorization|bearer|cookie|client[-_]?secret|api[-_]?key|account[-_ \t]?key|access[-_ \t]?key)(?:"|')?\s*(?:=|:)\s*)/giu;
+const SECRET_PATTERN = new RegExp(SECRET_PREFIX_PATTERN.source +
+  String.raw`(?:(?:bearer|basic)\s+)?(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;]+)`, "giu");
 const SECRET_ARGUMENT_PATTERN =
   /(--(?:password|passwd|secret|token|authorization|bearer|cookie|client-secret|api-key|account[-_]?key|access[-_]?key)\s+)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s]+)/giu;
 const AUTH_SCHEME_PATTERN = /(\b(?:bearer|basic)\s+)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s"',;]+)/giu;
@@ -57,7 +59,7 @@ function sanitizeText(text, depth = 0) {
     const cleaned = sanitizeText(decoded, depth + 1);
     return cleaned === decoded ? token : JSON.stringify(cleaned);
   });
-  return text
+  return redactSplitCredentialUrls(text)
     .replace(HEADER_SECRET_PATTERN, "$1[REDACTED]")
     .replace(SECRET_PATTERN, "$1[REDACTED]")
     .replace(SECRET_ARGUMENT_PATTERN, "$1[REDACTED]")
@@ -100,13 +102,24 @@ function continueCredentialStructure(value, state = null, onComplete = () => {},
   return state;
 }
 
-function startingCredentialStructure(line, newline = true) {
-  const canonical = line.replace(/"(?:\\.|[^"\\])*"/gu, (token, offset) =>
+function canonicalCredentialKeys(line) {
+  return line.replace(/"(?:\\.|[^"\\])*"/gu, (token, offset) =>
     /^\s*:/u.test(line.slice(offset + token.length)) ? credentialJsonKey(token) ?? token : token);
+}
+
+function startingCredentialStructure(line, newline = true) {
+  const canonical = canonicalCredentialKeys(line);
   let completedStructure = false;
   for (const pattern of [SECRET_PATTERN, SECRET_ARGUMENT_PATTERN, AUTH_SCHEME_PREFIX_PATTERN]) {
     for (const match of canonical.matchAll(pattern)) {
       const value = canonical.slice(match.index + match[1].length).trimStart();
+      if (pattern === AUTH_SCHEME_PREFIX_PATTERN && /^\\+["']/u.test(value)) {
+        const enclosing = unclosedOmittedStructure(canonical.slice(0, match.index), false);
+        if (enclosing?.quote) {
+          const state = continueCredentialStructure(canonical.slice(match.index), enclosing, undefined, newline);
+          if (state) { return { state }; }
+        }
+      }
       const state = continueCredentialStructure(value, null, undefined, newline);
       if (state) { return { state }; }
       completedStructure ||= /^[{[]/u.test(value);
@@ -155,6 +168,9 @@ function createUrlContinuationTracker() {
 }
 
 function redactSplitCredentialUrls(text) {
+  if (!/h[\t\r\n]*t[\t\r\n]*t[\t\r\n]*p(?:[\t\r\n]*s)?[\t\r\n]*:[\t\r\n]*\/[\t\r\n]*\//iu.test(text)) {
+    return text;
+  }
   const offsets = [];
   const characters = [];
   for (let index = 0; index < text.length; index++) {
@@ -196,12 +212,19 @@ export function createCommandOutputRedactor(onLine) {
     if (!line.trim()) { return { sanitized, structure: null }; }
     pendingCredentialKey = false;
     pendingCredentialValue = /\b(?:bearer|basic)\s*$/iu.test(line);
+    const canonical = canonicalCredentialKeys(line);
+    for (const match of canonical.matchAll(SECRET_PREFIX_PATTERN)) {
+      if (match.index + match[0].length === canonical.length) { pendingCredentialValue = true; }
+    }
+    const argument = canonical.match(/--[a-z_-]+\s*$/iu)?.[0];
+    if (argument && sanitize(`${argument} 0`) !== `${argument} 0`) { pendingCredentialValue = true; }
     if (/(?:[=:]|--[a-z_-]+|\b(?:bearer|basic))\s*$/iu.test(sanitized)) {
       const continuation = `${sanitized} 0`;
       if (sanitize(continuation) !== continuation) { pendingCredentialValue = true; }
     }
     if (!pendingCredentialValue) {
-      const token = sanitized.match(/"(?:\\.|[^"\\])*"\s*$/u)?.[0].trim() ?? sanitized.trim();
+      const token = canonical.match(/"(?:\\.|[^"\\])*"\s*$/u)?.[0].trim()
+        ?? canonical.slice(-128).match(/[a-z_$][a-z0-9_$ \t-]*$/iu)?.[0].trim() ?? sanitized.trim();
       const key = token.startsWith('"') ? credentialJsonKey(token)
         : /^[a-z_$][a-z0-9_$ \t-]*$/iu.test(token) ? credentialJsonKey(JSON.stringify(token)) : null;
       if (key) { pendingCredentialKey = true; }
@@ -355,7 +378,7 @@ export function createCommandOutputRedactor(onLine) {
         if (urlLines.length >= 16 || urlCharacters + line.length > MAX_LINE_CHARACTERS) {
           flush(true);
           emit(line, newline, "[Unreviewable credential URL omitted]", true);
-          discardedUrl = true;
+          discardedUrl = !/[/?#@]/u.test(line) || possibleUrl(candidate);
           return;
         }
         urlLines.push({ line, newline });

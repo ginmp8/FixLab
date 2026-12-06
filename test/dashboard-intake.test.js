@@ -3259,7 +3259,7 @@ test("ticket output is redacted before forwarding, including split credentials a
         repository: fixture.repository, prompt: "Fixture",
         onOutput(stream, text) {
           displayed.push({ stream, text });
-          assert.doesNotMatch(JSON.stringify(displayed), /stdout-private|stdout-basic-private|stderr-private|private-key-body|result-private|auth-forward-private|url-forward-private|opaque-pem-body|ticket-container-private|ticket-quoted-private|ticket-later-private|ticket-closing-private|ticket-scheme-private|ticket-standalone-private|ticket-overflow-private/);
+          assert.doesNotMatch(JSON.stringify(displayed), /stdout-private|stdout-basic-private|stderr-private|private-key-body|result-private|auth-forward-private|url-forward-private|opaque-pem-body|ticket-container-private|ticket-quoted-private|ticket-later-private|ticket-closing-private|ticket-scheme-private|ticket-standalone-private|ticket-overflow-private|ticket-header-dangling-private/);
         },
         executor(options) {
           options.onOutput("stdout", "Safe progress.\nAuthor");
@@ -3280,6 +3280,9 @@ test("ticket output is redacted before forwarding, including split credentials a
           options.onOutput("stdout", 'Authorization: Bearer "start\nticket-scheme-private"\n');
           options.onOutput("stdout", 'Basic "start\nticket-standalone-private"\n');
           options.onOutput("stdout", `password="https://reviewer:\n${"opaque\n".repeat(20)}some/path\nticket-overflow-private\nend"\n`);
+          options.onOutput("stdout", "Authorization: Bearer synthetic password:\nticket-header-dangling-private\n");
+          options.onOutput("stdout", "Authorization: Bearer synthetic password\n:\nticket-header-key-private\n");
+          options.onOutput("stdout", `${JSON.stringify('Bearer "start\nticket-serialized-stream-private"').replace("\\n", "\n")}\n`);
           options.onOutput("stderr", "word=stderr-private");
           options.onOutput("stdout", "-----BEGIN PRIVATE KEY-----\nopaque-pem-body-a\n");
           options.onOutput("stderr", "\n-----END PRIVATE KEY-----\n");
