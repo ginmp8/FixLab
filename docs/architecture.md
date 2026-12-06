@@ -161,6 +161,12 @@ on that same line, and completed inline containers do not hide later credential
 keys or dangling assignments. Oversized command lines retain only a bounded
 eight-character scheme recognizer and authority flag while discarding chunks,
 so a URL beginning inside the oversized line cannot expose its next-line tail.
+Bearer/Basic prefixes are recognized before quoted or container values, including
+after a separately captured header. Oversized fragments advance the same bounded
+syntax state with output suppressed and without invented chunk-boundary newlines.
+The oversized line receives one explicit omission marker; a continuing value
+stays hidden until its real closing delimiter, and subsequent diagnostics remain
+readable. No discarded fragment contents are retained.
 Known ADO HTTP 401 failures invalidate the shared token even when optional
 comments or images return partial evidence with a warning. An operation stops
 subsequent image reads with that rejected token; already-issued parallel metadata
