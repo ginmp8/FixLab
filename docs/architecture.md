@@ -133,6 +133,9 @@ Each stream retains a dangling credential key, assignment, argument or auth
 scheme until its following scalar value arrives, including across chunks and
 blank lines. The entire following value line is redacted rather than guessing a
 delimiter; oversized values are omitted and clear that pending state.
+Recognized quoted or plain keys can also precede their `:`/`=` separator on a
+separate line. A following separator activates value redaction, including a third
+value line; without that separator, the next unrelated diagnostic stays readable.
 Known ADO HTTP 401 failures invalidate the shared token even when optional
 comments or images return partial evidence with a warning. An operation stops
 subsequent image reads with that rejected token; already-issued parallel metadata

@@ -140,6 +140,10 @@ test("structured execution keeps compact diagnostics and redacted evidence", asy
             `console.log(${JSON.stringify('{\n  "Acc\\u0065ssKey":\n    "split-access-private-value"\n}')});`,
             `console.log(${JSON.stringify("password=\nline-private-value")});`,
             `console.log(${JSON.stringify("--password\nargument-line-private-value")});`,
+            `console.log(${JSON.stringify('{\n  "Account\\u004bey"\n  : "key-separator-private-value"\n}')});`,
+            `console.log(${JSON.stringify('{\n  "Acc\\u0065ssKey"\n\n  :\n\n  "key-value-separator-private-value"\n}')});`,
+            `console.log(${JSON.stringify("_password\n=\nplain-key-separator-private-value")});`,
+            `console.log(${JSON.stringify('"AccountKey"\nReadable diagnostic after a key discussion')});`,
             `console.log(${JSON.stringify('{"password":"quote-prefix\\"json-tail-private-value"}')});`,
             `console.log(${JSON.stringify('password="quote-prefix\\"plain-tail-private-value"')});`,
             "console.log('# tests 116');",
@@ -148,8 +152,8 @@ test("structured execution keeps compact diagnostics and redacted evidence", asy
             "console.log('# cancelled 1');",
             "console.log('# skipped 0');",
             "console.error('error TS1234: expected value');",
-            `process.stdout.write(${JSON.stringify('{\n  "Acc\\u0065ssKey":\n\n')});`,
-            `setTimeout(() => process.stdout.write(${JSON.stringify('  "chunk-access-private-value"\n}\n')}), 20);`,
+            `process.stdout.write(${JSON.stringify('{\n  "Acc\\u0065ssKey"\n\n')});`,
+            `setTimeout(() => process.stdout.write(${JSON.stringify('  :\n\n  "chunk-access-private-value"\n}\n')}), 20);`,
             "process.exitCode=2;"
           ].join("")
         ]
@@ -210,12 +214,13 @@ test("structured execution keeps compact diagnostics and redacted evidence", asy
     );
     assert.doesNotMatch(
       stdoutEvidence,
-      /super-secret-value|bearer-secret-value|json-secret-value|encoded-account-private-value|encoded-access-private-value|encoded-nested-private-value|url-tab-private-value|pretty-account-private-value|split-access-private-value|chunk-access-private-value|json-tail-private-value|plain-tail-private-value|line-private-value|argument-line-private-value/
+      /super-secret-value|bearer-secret-value|json-secret-value|encoded-account-private-value|encoded-access-private-value|encoded-nested-private-value|url-tab-private-value|pretty-account-private-value|split-access-private-value|chunk-access-private-value|json-tail-private-value|plain-tail-private-value|line-private-value|argument-line-private-value|key-separator-private-value|key-value-separator-private-value/
     );
     assert.match(stdoutEvidence, /token=\[REDACTED\]/);
     assert.match(stdoutEvidence, /Authorization: \[REDACTED\]/);
     assert.match(stdoutEvidence, /"token":\[REDACTED\]/);
     assert.match(stdoutEvidence, /"AccountKey":\[REDACTED\]/);
+    assert.match(stdoutEvidence, /Readable diagnostic after a key discussion/u);
     assert.match(stdoutEvidence, /"AccessKey":\[REDACTED\]/);
   } finally {
     rmSync(repository, { recursive: true, force: true });

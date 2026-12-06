@@ -491,6 +491,7 @@ function createCollector(path) {
   let totalBytes = 0;
   let remainder = "";
   let pendingCredentialValue = false;
+  let pendingCredentialKey = false;
   let oversizedLine = false;
   let oversizedLines = 0;
   let truncated = false;
@@ -511,16 +512,34 @@ function createCollector(path) {
   const sanitizeCollectedLine = (line, omitted) => {
     if (omitted) {
       pendingCredentialValue = false;
+      pendingCredentialKey = false;
       return "[Oversized output line omitted by the capture limit]";
     }
     if (pendingCredentialValue && line.trim()) {
       pendingCredentialValue = false;
       return "[REDACTED]";
     }
+    if (pendingCredentialKey && line.trim()) {
+      pendingCredentialKey = false;
+      const next = line.trimStart();
+      if (/^[=:]/u.test(next)) {
+        if (/^[=:]\s*$/u.test(next)) {
+          pendingCredentialValue = true;
+          return sanitize(line);
+        }
+        return "[REDACTED]";
+      }
+    }
     const sanitized = sanitize(line);
     if (/(?:[=:]|--[a-z_-]+|\b(?:bearer|basic))\s*$/iu.test(sanitized)) {
       const continuation = `${sanitized} 0`;
       if (sanitize(continuation) !== continuation) { pendingCredentialValue = true; }
+    }
+    if (!pendingCredentialValue) {
+      const token = sanitized.trim();
+      const key = token.startsWith('"') ? credentialJsonKey(token)
+        : /^[a-z_$][a-z0-9_$ \t-]*$/iu.test(token) ? credentialJsonKey(JSON.stringify(token)) : null;
+      if (key) { pendingCredentialKey = true; }
     }
     return sanitized;
   };
