@@ -191,8 +191,10 @@ failures do not remain cached. Non-authentication optional-read warnings retain
 their existing behavior.
 Security-specific signature/JWT checks use the same bounded valid-JSON decoder
 as runtime credential checks. Escaped signature keys and nested serialized
-values are classified before discovery output; arbitrary source escapes are
-not decoded, and exhaustion of the 16-level bound fails closed.
+values are classified before discovery output. Independently validated JSON
+string tokens cover unified diffs and prose/HTML-wrapped records; arbitrary
+source escapes outside valid tokens are not decoded. Exhaustion of the
+16-level decoding bound fails closed.
 Ordinary descriptions of key handling remain readable. Empty authorization
 function Jest mocks remain reviewable with LF or CRLF before the final object
 brace; argument-bearing mocks, chained mocks and actual header values remain

@@ -59,23 +59,21 @@ export const AUTOMATIC_PERMISSION_RECOVERY_GUIDANCE =
   SAFE_RECOVERY_GUIDANCE;
 
 export function hasUnsafeSerializedText(value, isUnsafe, depth = 0) {
-  if (/^[{["]/u.test(value.trimStart())) {
+  let nestedUnsafe = false;
+  // Validate each JSON string token so diffs/wrapped records do not require whole-record JSON.
+  value = value.replace(/"(?:\\.|[^"\\])*"/gu, (text) => {
+    let decoded;
     try {
-      JSON.parse(value);
-      if (depth >= 16) { return true; }
-      let nestedCredential = false;
-      // Decode only valid serialized text, never backslash escapes in arbitrary source.
-      value = value.replace(/"(?:\\.|[^"\\])*"/gu, (text) => {
-        const decoded = JSON.parse(text);
-        nestedCredential ||= hasUnsafeSerializedText(decoded, isUnsafe, depth + 1);
-        return `"${decoded}"`;
-      });
-      if (nestedCredential) { return true; }
+      decoded = JSON.parse(text);
     } catch (error) {
       if (!(error instanceof SyntaxError)) { throw error; }
+      return text;
     }
-  }
-  return isUnsafe(value);
+    if (depth >= 16) { nestedUnsafe = true; return text; }
+    nestedUnsafe ||= hasUnsafeSerializedText(decoded, isUnsafe, depth + 1);
+    return `"${decoded}"`;
+  });
+  return nestedUnsafe || isUnsafe(value);
 }
 
 function hasCredentialLikeText(value) {
