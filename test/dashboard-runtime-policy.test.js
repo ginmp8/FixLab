@@ -34,6 +34,12 @@ function fixture(t) {
 }
 
 test("publication consent binds Azure/GitHub checkpoint transitions and leaves unsupported or stale scope manual", async (t) => {
+  const inheritedConfigCount = process.env.GIT_CONFIG_COUNT;
+  process.env.GIT_CONFIG_COUNT = "0";
+  t.after(() => {
+    if (inheritedConfigCount === undefined) { delete process.env.GIT_CONFIG_COUNT; }
+    else { process.env.GIT_CONFIG_COUNT = inheritedConfigCount; }
+  });
   const state = fixture(t);
   const git = (...args) => {
     const result = spawnSync("git", args, { cwd: state.repository, encoding: "utf8", windowsHide: true });

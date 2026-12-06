@@ -5,6 +5,7 @@ import {
   readdirSync,
   readFileSync,
   renameSync,
+  rmdirSync,
   unlinkSync,
   writeFileSync
 } from "node:fs";
@@ -106,9 +107,16 @@ export function createSessionRegistry(repositoryIdentity) {
     const records = [];
     for (const scopeId of candidates.sort()) {
       const ownerDirectory = join(root, scopeId);
-      verifyDirectory(ownerDirectory);
-      for (const name of readdirSync(ownerDirectory).sort()
-        .filter(value => ownerPattern.test(value.slice(0, -5)) && value.endsWith(".json"))) {
+      let names;
+      try {
+        verifyDirectory(ownerDirectory);
+        names = readdirSync(ownerDirectory).sort()
+          .filter(value => ownerPattern.test(value.slice(0, -5)) && value.endsWith(".json"));
+      } catch (error) {
+        if (error.code === "ENOENT") { continue; }
+        throw error;
+      }
+      for (const name of names) {
         if (records.length >= 250) {
           throw new Error("too many retained local dashboard records; repository discovery is bounded");
         }
@@ -207,11 +215,19 @@ export function createSessionRegistry(repositoryIdentity) {
     id,
     scopeId: key,
     register(url) {
-      mkdirSync(directory, { recursive: true, mode: 0o700 });
-      verifyDirectory(join(tmpdir(), "fixlab-dashboard-sessions"));
-      verifyDirectory(directory);
-      owner = validateOwner({ id, url, version: 2, pid: process.pid, resources: "busy" }, id);
-      writeFileSync(path, JSON.stringify(owner), { flag: "wx", mode: 0o600 });
+      const record = validateOwner({ id, url, version: 2, pid: process.pid, resources: "busy" }, id);
+      for (let attempt = 0; ; attempt += 1) {
+        try {
+          mkdirSync(directory, { recursive: true, mode: 0o700 });
+          verifyDirectory(join(tmpdir(), "fixlab-dashboard-sessions"));
+          verifyDirectory(directory);
+          writeFileSync(path, JSON.stringify(record), { flag: "wx", mode: 0o600 });
+          owner = record;
+          break;
+        } catch (error) {
+          if (error.code !== "ENOENT" || attempt >= 1) { throw error; }
+        }
+      }
     },
     checkpoint(quiescent) {
       if (!owner) { throw new Error("FixLab session ownership is not registered"); }
@@ -226,8 +242,14 @@ export function createSessionRegistry(repositoryIdentity) {
     },
     unregister() {
       if (owner) {
+        verifyDirectory(join(tmpdir(), "fixlab-dashboard-sessions"));
+        verifyDirectory(directory);
         unlinkSync(path);
         owner = null;
+        try { rmdirSync(directory); }
+        catch (error) {
+          if (!["ENOTEMPTY", "EEXIST", "ENOENT"].includes(error.code)) { throw error; }
+        }
       }
     },
     async list() {

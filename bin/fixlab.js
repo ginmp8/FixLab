@@ -1230,9 +1230,26 @@ function launch(repository, request, runtime, targetEnvironment = "", model = ""
       ]
       : [])
   ].join(" ").replace(/\s+/gu, " ");
+  const startupGuidance = request ? guidance : [
+    COPILOT_EXECUTION_GUIDANCE,
+    "Follow the packaged FixLab agent and repository-owned profile. Reuse their setup, recovery, tool, publication and data-safety instructions instead of requesting the same decisions again. No runtime permission or business-write approval is granted by this startup context.",
+    ...(profile.validation?.liveTestsRequired === false ? [UNIT_TEST_ONLY_GUIDANCE] : []),
+    ...(profile.browserAutomation?.mode === "api" ? [API_ONLY_PLAYWRIGHT_GUIDANCE] : []),
+    ...(readOnly ? [TRANSIENT_PLAYWRIGHT_GUIDANCE, "Read-only runs must not change product source, publish a PR or change its draft status."] : []),
+    ...(choices.deferValidation ? [UNVERIFIED_DRAFT_GUIDANCE] : []),
+    ...(choices.skipLiveTests || choices.useDeployedBackend || choices.deferValidation
+      ? [OPTIONAL_INTEGRATION_GUIDANCE,
+        `Selected job choices: deferValidation=${choices.deferValidation === true}; skipLiveTests=${choices.skipLiveTests === true || choices.deferValidation === true}; useDeployedBackend=${choices.useDeployedBackend === true}.`] : []),
+    workflow.mode === "efficient"
+      ? efficientWorkflowGuidance(workflow, { dashboard: false, automaticLiveTesting: false, postPrLiveReview: false })
+      : "Use strict delivery: required local gates and approvals remain mandatory. Honor the saved publication choice.",
+    ...(selectedEnvironment ? [
+      `Use ${selectedEnvironment} as the user-selected validation environment for profile-defined application startup and Playwright live testing. Do not silently fall back to another environment; block with the exact prerequisite if ${selectedEnvironment} is unavailable or unsafe.`
+    ] : [])
+  ].join(" ").replace(/\s+/gu, " ");
   const prompt =
     request || selectedEnvironment || interactiveRequest || Object.keys(choices).length
-      ? `${guidance}${request || interactiveRequest ? ` Request: ${request || interactiveRequest}` : ""}`
+      ? `${startupGuidance}${request || interactiveRequest ? ` Request: ${request || interactiveRequest}` : ""}`
       : "";
   const invocation = request
     ? runtime === "copilot"
@@ -1270,7 +1287,8 @@ function launch(repository, request, runtime, targetEnvironment = "", model = ""
   if (choices.execute) {
     return choices.execute({ repository, prompt });
   }
-  const result = spawnSync(runtime, invocation.args, {
+  const result = spawnSync(runtime, process.platform === "win32"
+    ? invocation.args.map(quoteWindowsArgument) : invocation.args, {
     cwd: repository,
     env: { ...process.env, FIXLAB_HELPER_ROOT: packageRoot,
       FIXLAB_REPOSITORY: repository, FIXLAB_DEV_API_ENVIRONMENT: selectedEnvironment ?? "" },

@@ -3524,6 +3524,8 @@ for (const [mode, selection] of [
 test("live native prompts require current instance/job/request, exact browser origin and confirmation", async () => {
   const repository = createGitRepository();
   const id = randomUUID();
+  const allToolsId = randomUUID();
+  const questionId = randomUUID();
   let bridge;
   let launches = 0;
   const sent = [];
@@ -3532,7 +3534,20 @@ test("live native prompts require current instance/job/request, exact browser or
     assert.match(prompt, /Native dashboard interaction replaces the exit-and-resume instruction/);
     assert.match(prompt, /use ask_user with clear safe choices/);
     bridge = createRuntimeRequestBridge({
-      send: (message) => sent.push(message),
+      send: (message) => {
+        sent.push(message);
+        if (message.id === id && message.action === "allow") {
+          bridge.receive({
+            ...runtimePermissionPrompt({ kind: "shell", fullCommandText: "npm test" }),
+            id: allToolsId, canAllowAll: true
+          });
+        } else if (message.id === allToolsId && message.action === "allow") {
+          bridge.receive({
+            ...runtimeQuestionPrompt({ question: "Ephemeral native question marker", choices: ["Continue", "Cancel"] }),
+            id: questionId
+          });
+        }
+      },
       onChange: onRuntimeRequests
     });
     bridge.receive({ ...runtimePermissionPrompt({ kind: "shell", fullCommandText: "npm test" }), id });
@@ -3594,20 +3609,10 @@ test("live native prompts require current instance/job/request, exact browser or
     assert.equal(sent[0].action, "allow");
     assert.equal((await post(valid)).response.status, 409);
     assert.equal(launches, 1, "responding continues the same live executor");
-    const allToolsId = randomUUID();
-    bridge.receive({
-      ...runtimePermissionPrompt({ kind: "shell", fullCommandText: "npm test" }),
-      id: allToolsId, canAllowAll: true
-    });
     const allowed = await post({ ...valid, requestId: allToolsId, scope: "all-tools" });
     assert.equal(allowed.response.status, 200, allowed.body.error);
     assert.equal(allowed.body.job.toolApprovalMode, "allow-all");
     assert.equal(sent.at(-1).scope, "all-tools");
-    const questionId = randomUUID();
-    bridge.receive({
-      ...runtimeQuestionPrompt({ question: "Ephemeral native question marker", choices: ["Continue", "Cancel"] }),
-      id: questionId
-    });
     await jsonRequest(url, "/api/status");
     const statusText = readFileSync(join(dirname(createCacheContext(repository).cachePath), "dashboard-jobs.json"), "utf8");
     assert.doesNotMatch(statusText, /Ephemeral native question marker|fullCommandText|runtimeRequests/);

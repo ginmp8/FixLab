@@ -2358,6 +2358,7 @@ test("run without a request keeps Agency guidance interactive", () => {
 
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stdout, /--interactive/);
+    assert.ok(result.stdout.length < 8000, "interactive startup must stay below the Windows command-line limit");
     assert.doesNotMatch(result.stdout, /Reusable PR learning:/);
     assert.doesNotMatch(result.stdout, /Prompted draft handoff:|Automatic live validation:|Work-item validation evidence:/);
     assert.doesNotMatch(result.stdout, /--session-id/);
@@ -2406,6 +2407,7 @@ test("run without a request keeps Copilot environment guidance interactive", () 
 
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stdout, /--interactive/);
+    assert.ok(result.stdout.length < 8000, "interactive startup must stay below the Windows command-line limit");
     assert.doesNotMatch(result.stdout, /Reusable PR learning:/);
     assert.doesNotMatch(result.stdout, /Prompted draft handoff:|Automatic live validation:|Work-item validation evidence:/);
     assert.match(

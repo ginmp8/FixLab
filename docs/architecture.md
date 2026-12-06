@@ -23,8 +23,18 @@ retains a precise blocker. Shared runtime, watcher and initialized-agent
 instructions distinguish applicability, code fix, deployment and scanner
 clearance without authorizing production changes or speculative upgrades.
 Dashboard prompts add this guidance only for security-related requests or loaded
-work-item metadata. Interactive CLI sessions reuse packaged-agent guidance
-instead of duplicating the security paragraph on the Windows command line.
+work-item metadata. Interactive CLI sessions reuse packaged-agent guidance and pass only compact
+startup mode, workflow choices and environment context instead of duplicating
+the full task instructions on the Windows command line. Explicit request prompts
+retain their full guidance and stdin transport.
+
+Session unregister removes only its empty, verified ownership directory; other
+owner records and recovery receipts remain intact. Discovery tolerates a peer
+retiring an empty directory during enumeration without weakening record checks
+or discovery bounds. Registration retries a missing directory once, rechecking
+the directories and exclusive owner creation; other errors remain explicit.
+Session-discovery tests use an isolated temporary root,
+not the developer's retained registrations or running dashboards.
 
 An optional repository-owned remediation selector names a separately installed
 private Agency profile. Agency arguments select it before the engine separator
