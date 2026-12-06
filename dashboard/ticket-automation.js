@@ -4,7 +4,6 @@ import { join, relative, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { azureDevOpsCommentFingerprint, createAzureDevOpsTicketClient, formatAzureDevOpsComment, loadRepositoryProfile, resolveArtifactRoot, safeMetadataText as safeTicketText, sanitizeAzureDevOpsHtml } from "./intake.js";
 import { spawnSync } from "node:child_process";
-import { safeRuntimeText } from "./runtime-requests.js";
 import { stripVTControlCharacters } from "node:util";
 import { configuredPostSafety } from "./dev-post.js";
 import { createExecutorLease } from "./executor-lease.js";
