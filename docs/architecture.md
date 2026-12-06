@@ -84,6 +84,11 @@ the current reviewed profile while preserving, not inventing, the environment
 choice and clearing prior executor grants. A business-write command must have a
 durable dashboard history destination and successfully record its attempt before
 dispatch. Missing history and persistence errors both block the command.
+Business runners receive a fresh gate-owned, job-bound guarded browser channel
+using the existing persistent DEV scope and session helper. The channel is
+passed only to that child, never published in the dashboard environment, and
+closed/revoked after success, failure or cancellation. Other validation gates,
+including synthetic runners, cannot inherit a browser-write channel.
 Specific live/DEV/PPE/database policy changes retain their actionable diagnostics
 before the general revision check. Recovery questions use recorded blocked-stage
 reasons when no job error exists, rather than asking for an unexplained retry.

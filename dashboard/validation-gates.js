@@ -7,7 +7,8 @@ import {
   reusableValidationCommand
 } from "../bin/structured-command.js";
 import { automaticValidationPolicy, affectedApplications, requiresFullValidation } from "./affected-surface.js";
-import { persistentDevApiConfiguration } from "./dev-post.js";
+import { createNonProductionPostAccess, persistentDevApiConfiguration } from "./dev-post.js";
+import { browserPostEnvironment, startBrowserPostBridge } from "./browser-post.js";
 
 export function stagedLiveValidationGates(profile) {
   const phases = profile.browserAutomation?.validationPhases;
@@ -518,6 +519,9 @@ export class ValidationSession {
         if (synthetic?.status !== "passed" || synthetic.state !== state || synthetic.devRevision !== devRevision) {
           block("Business writes require a fresh successful synthetic phase for this exact checkout, profile and authentication-helper revision.");
         }
+        if (io.jobId === undefined) {
+          block("Business-write browser validation requires the owning job ID.");
+        }
       }
     }
     if (gate.reuse && previous?.status === "passed" && previous.state === state) {
@@ -528,9 +532,33 @@ export class ValidationSession {
     this.results.set(id, { status: "running" });
     let summary = "";
     let evidence;
+    let browserPost;
+    let businessReady = false;
+    const environment = { ...io.environment, ...browserPostEnvironment() };
     const output = { write: (text) => { summary += text; } };
     try {
-      if (gate.liveTestPhase === "business-write") { io.onBusinessWriteStart?.(); }
+      if (gate.liveTestPhase === "business-write") {
+        const access = createNonProductionPostAccess({
+          repository, targetEnvironment: "dev", jobId: io.jobId,
+          mutationMode: environment.FIXLAB_DEV_API_MUTATION_MODE,
+          selectedMutationMode: environment.FIXLAB_DEV_API_SELECTED_MUTATION_MODE,
+          isReady: () => businessReady && this.active === controller && !controller.signal.aborted &&
+            persistentDevApiConfiguration(repository)?.revision === devRevision &&
+            JSON.stringify(repositoryState(repository)) === state
+        });
+        if (!access?.browserPost) {
+          throw new Error("Business-write validation requires the current job's guarded DEV browser access.");
+        }
+        browserPost = await startBrowserPostBridge({
+          send: access.browserRequest ?? access.browserPost,
+          serializeRequests: Boolean(access.browserRequest), methods: access.browserMethods,
+          revoke: access.revoke, jobId: io.jobId, environment: "dev",
+          request: io.request, publishEnvironment: false
+        });
+        Object.assign(environment, browserPost.environment);
+        io.onBusinessWriteStart?.();
+        businessReady = true;
+      }
       const status = await executeStructuredCommand({
         repository,
         cwd,
@@ -541,14 +569,16 @@ export class ValidationSession {
         reuse: false
       }, {
         ...io,
-        ...(gate.liveTestPhase ? { environment: {
-          ...io.environment,
-          FIXLAB_LIVE_TEST_PHASE: gate.liveTestPhase,
-          ...(gate.liveTestPhase === "synthetic" ? {
-            FIXLAB_DEV_API_MUTATION_MODE: "intercepted",
-            FIXLAB_DEV_API_SELECTED_MUTATION_MODE: "intercepted"
+        environment: {
+          ...environment,
+          ...(gate.liveTestPhase ? {
+            FIXLAB_LIVE_TEST_PHASE: gate.liveTestPhase,
+            ...(gate.liveTestPhase === "synthetic" ? {
+              FIXLAB_DEV_API_MUTATION_MODE: "intercepted",
+              FIXLAB_DEV_API_SELECTED_MUTATION_MODE: "intercepted"
+            } : {})
           } : {})
-        } } : {}),
+        },
         stdout: output,
         stderr: output,
         signal: controller.signal,
@@ -590,7 +620,12 @@ export class ValidationSession {
       this.results.set(id, { status: "failed" });
       throw error;
     } finally {
-      this.active = null;
+      businessReady = false;
+      try {
+        await browserPost?.close();
+      } finally {
+        this.active = null;
+      }
     }
   }
 }

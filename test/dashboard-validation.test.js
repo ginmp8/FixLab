@@ -85,7 +85,9 @@ function stagedFixture() {
   writeFileSync(join(repository, ".github", "fixlab", "repository-profile.json"), JSON.stringify(profile));
   const environment = { FIXLAB_DEV_API_ENVIRONMENT: "DEV", FIXLAB_DEV_API_MUTATION_MODE: "approved-write",
     FIXLAB_DEV_API_SELECTED_MUTATION_MODE: "" };
-  return { repository, profile, environment, execution: { environment, explicitTargetEnvironment: true } };
+  return { repository, profile, environment, execution: {
+    environment, explicitTargetEnvironment: true, jobId: "11111111-1111-4111-8111-111111111111"
+  } };
 }
 
 test("staged DEV commands require real ordered runner results and never replay business writes", async () => {
@@ -137,6 +139,84 @@ test("staged gate execution cannot infer explicit DEV from the effective environ
       }
     }
   } finally { rmSync(repository, { recursive: true, force: true }); }
+});
+
+test("staged browser gates use a private job channel and revoke it after every outcome", async (t) => {
+  for (const outcome of ["passed", "failed", "cancelled"]) {
+    await t.test(outcome, async () => {
+      const { repository, profile, execution } = stagedFixture();
+      const names = ["URL", "KEY", "JOB", "ENV", "HELPER", "METHODS"].map(name => `FIXLAB_BROWSER_POST_${name}`);
+      const before = names.map(name => process.env[name]);
+      try {
+        writeFileSync(join(repository, "session.mjs"),
+          'export async function withApiToken(options, run) { await run("synthetic-value"); }\n');
+        writeFileSync(join(repository, "browser-journey.mjs"), `
+import assert from "node:assert/strict";
+const { forwardApprovedBrowserPost } = await import(process.env.FIXLAB_BROWSER_POST_HELPER);
+assert.equal(process.env.FIXLAB_BROWSER_POST_JOB, "11111111-1111-4111-8111-111111111111");
+let fulfilled = false;
+await forwardApprovedBrowserPost({
+  request: () => ({
+    method: () => "POST", url: () => "https://api.dev.example.test/items",
+    headers: () => ({ "content-type": "application/json" }),
+    postData: () => JSON.stringify({ name: "FIXLAB_TEST_001" })
+  }),
+  async fulfill(reply) {
+    assert.equal(reply.status, 201);
+    assert.equal(JSON.parse(reply.body.toString()).id, "synthetic-record");
+    fulfilled = true;
+  },
+  async abort() {}
+}, { environment: "DEV", purpose: "Verify synthetic item creation" });
+assert.equal(fulfilled, true);
+console.log("# tests 1"); console.log("# pass 1");
+`);
+        const pkg = JSON.parse(readFileSync(join(repository, "package.json"), "utf8"));
+        pkg.scripts["test:synthetic"] += ' && node -e "if (process.env.FIXLAB_BROWSER_POST_URL || process.env.FIXLAB_BROWSER_POST_KEY) process.exit(8)"';
+        pkg.scripts["test:business"] = "node browser-journey.mjs";
+        writeFileSync(join(repository, "package.json"), JSON.stringify(pkg));
+        const isolatedExecution = { ...execution, environment: {
+          ...execution.environment, FIXLAB_BROWSER_POST_URL: "http://127.0.0.1:1/post",
+          FIXLAB_BROWSER_POST_KEY: "0".repeat(64),
+          FIXLAB_BROWSER_POST_JOB: "22222222-2222-4222-8222-222222222222"
+        } };
+        const session = new ValidationSession(repository, profile, "playwright-only");
+        const synthetic = await session.run("live-synthetic", repository, profile, isolatedExecution);
+        assert.equal(synthetic.status, 0, synthetic.summary);
+        let recorded = false;
+        let requests = 0;
+        let signal;
+        const result = await session.run("live-business-write", repository, profile, {
+          ...isolatedExecution,
+          onBusinessWriteStart() { recorded = true; },
+          async request(target, options) {
+            assert.equal(recorded, true);
+            assert.deepEqual(names.map(name => process.env[name]), before);
+            assert.equal(target, "https://api.dev.example.test/items");
+            assert.equal(options.method, "POST");
+            assert.equal(options.headers.Authorization, "Bearer synthetic-value");
+            assert.equal(options.redirect, "manual");
+            requests++;
+            signal = options.signal;
+            if (outcome === "cancelled") {
+              session.cancel();
+              throw new Error("Synthetic cancelled request");
+            }
+            return new Response('{"id":"synthetic-record"}', {
+              status: outcome === "failed" ? 500 : 201,
+              headers: { "content-type": "application/json" }
+            });
+          }
+        });
+        assert.equal(result.status === 0, outcome === "passed", result.summary);
+        assert.equal(session.summary().gates.find(gate => gate.id === "live-business-write").status, outcome);
+        assert.equal(requests, 1);
+        assert.equal(signal.aborted, true, "The gate must close its private channel after execution.");
+        assert.deepEqual(names.map(name => process.env[name]), before);
+        await assert.rejects(session.run("live-business-write", repository, profile, execution), /already attempted/u);
+      } finally { rmSync(repository, { recursive: true, force: true }); }
+    });
+  }
 });
 
 test("staged business attempts survive recovery and missing history never authorizes a replay", async () => {
