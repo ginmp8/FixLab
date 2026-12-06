@@ -11,7 +11,7 @@ export function validateToolApprovalMode(value = "ask") {
 const secret = /bearer\s|(?:password|passwd|secret|token|cookie|api[_-]?key)\s*["':=]|(?:gh[pousr]_|github_pat_|eyJ)[A-Za-z0-9_-]{16,}|https?:\/\/[^/\s]+@|[?&](?:sig|code|key|access_token|client_secret)=|-----BEGIN [A-Z ]*PRIVATE KEY-----/i;
 const credentialAssignment = /(?<![\w-])([\w-]+)(?:\s+header)?(?:(?:\\*["'])?\s*(?:\]\s*)?[:=]|\s+is\s+\S)/gi;
 const booleanSourceAssignment = /(?<=\bbool[ \t]+)[A-Za-z_]\w*[ \t]*=[ \t]*(?:true|false)[ \t]*;/g;
-const jestFunctionSourceAssignment = /(?<![\w-])[A-Za-z_]\w*Authorization\w*[ \t]*:[ \t]*jest\.fn\([ \t]*\)(?=[ \t]*[,}])/g;
+const jestFunctionSourceAssignment = /(?<![\w-])[A-Za-z_]\w*Authorization\w*[ \t]*:[ \t]*jest\.fn\([ \t]*\)(?=[ \t\r\n]*[,}])/g;
 const authorizationHeaderSetter = /\.\s*(?:set|append|setRequestHeader)\s*\(\s*\\*["']authorization\\*["']\s*,/i;
 const basicCredential = /\bbasic\s+([A-Za-z0-9+/]+={0,2})(?![A-Za-z0-9+/=])/gi;
 const credentialQuestion = /\b(?:password|passphrase|passwd|passcode|credential|authorization(?:\s+header)?|verification\s+code|one[ -]time\s+(?:code|password)|(?:MFA|2FA|security|recovery|backup)\s+code|OTP|TOTP|PIN|(?:access|refresh|id|session|authentication)\s*[_-]?\s*token|API\s*[_-]?\s*key|private\s*[_-]?\s*key|client\s*[_-]?\s*secret|cookie|secret)s?\b/i;

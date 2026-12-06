@@ -205,9 +205,6 @@ function protectedSnapshotRevision(repository, steps) {
 }
 
 async function restoreDependencies({ workspace, packageRoot, signal, approvedProfile, timeoutMs }) {
-  if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0 || timeoutMs > 2147483000) {
-    throw new Error("Dependency preparation requires a positive bounded timeout.");
-  }
   const content = checkoutProfile(workspace.repository);
   if (createHash("sha256").update(content).digest("hex") !== workspace.profileRevision) {
     throw new Error("Dependency preparation requires this checkout's reviewed profile revision.");
@@ -215,6 +212,14 @@ async function restoreDependencies({ workspace, packageRoot, signal, approvedPro
   const profile = JSON.parse(content);
   if (approvedProfile !== undefined && !isDeepStrictEqual(profile, approvedProfile)) {
     throw new Error("The dependency preparation profile changed since watcher approval; review it and restart the watcher.");
+  }
+  const minutes = profile.validation?.dependencyRestoreTimeoutMinutes;
+  if (minutes !== undefined && (!Number.isInteger(minutes) || minutes < 1 || minutes > 60)) {
+    throw new Error("validation.dependencyRestoreTimeoutMinutes must be an integer from 1 to 60.");
+  }
+  const commandTimeoutMs = timeoutMs === undefined ? (minutes ?? 10) * 60 * 1000 : timeoutMs;
+  if (!Number.isSafeInteger(commandTimeoutMs) || commandTimeoutMs <= 0 || commandTimeoutMs > 2147483000) {
+    throw new Error("Dependency preparation requires a positive bounded timeout.");
   }
   const commands = profile.validation?.commands ?? {};
   const steps = [];
@@ -237,7 +242,7 @@ async function restoreDependencies({ workspace, packageRoot, signal, approvedPro
   const lease = createExecutorLease(workspace.repository, `setup-${workspace.jobId}`, { worktree: true }).acquire(workspace.jobId);
   const outcomes = [];
   const diagnostics = new Set();
-  const commandTimeoutSeconds = Math.ceil(timeoutMs / steps.length / 1000);
+  const commandTimeoutSeconds = Math.ceil(commandTimeoutMs / 1000);
   let quiescent = true;
   try {
     for (const step of steps) {
@@ -304,7 +309,7 @@ async function restoreDependencies({ workspace, packageRoot, signal, approvedPro
 }
 
 export async function restoreJobWorktree({
-  workspace, packageRoot, runtime, onOutput, signal, dependenciesOnly = false, approvedProfile, timeoutMs = 10 * 60 * 1000
+  workspace, packageRoot, runtime, onOutput, signal, dependenciesOnly = false, approvedProfile, timeoutMs
 }) {
   signal?.throwIfAborted();
   if (dependenciesOnly) { return restoreDependencies({ workspace, packageRoot, signal, approvedProfile, timeoutMs }); }

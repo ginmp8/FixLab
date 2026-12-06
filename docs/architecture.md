@@ -73,6 +73,22 @@ outlast a status read. Reads, comments and live answers retain the short respons
 deadline. Executor idle limits and identity/approval checks are unchanged; a
 timed-out operation is never automatically replayed.
 
+Job admission retains a hash of the reviewed repository profile and whether the
+environment was explicitly selected. Queued and recovered jobs check that
+identity before workspace preparation or executor startup; changed profiles
+require a newly reviewed job. Staged live validation never upgrades an inferred
+environment into explicit DEV consent. A business-write command must have a
+durable dashboard history destination and successfully record its attempt before
+dispatch. Missing history and persistence errors both block the command.
+
+Linked PR metadata uses the shared command-output credential filter before
+entering prompts or history, including AccountKey and AccessKey assignments.
+Ordinary descriptions of key handling remain readable. Empty authorization
+function Jest mocks remain reviewable with LF or CRLF before the final object
+brace; argument-bearing mocks, chained mocks and actual header values remain
+sensitive. CodeQL action updates are grouped so init and analyze advance together
+to the same pinned revision rather than producing incompatible CI configuration.
+
 The optional `fixlab watch` entry point polls explicitly tagged ADO work items
 assigned to the authenticated Azure DevOps user (`@Me`)
 under reviewed application area paths. It derives repository authority from the
@@ -148,8 +164,12 @@ to run `fixlab prepare --application=<frontend|backend|browser> --yes` with that
 snapshot's reviewed restore commands and
 confined working directories. This is included in the watcher approval preview;
 it does not run onboarding, application/browser startup or sign-in. Setup has a
-ten-minute restore-command budget divided between configured applications, with
-bounded owned-process termination grace. Each restore gets an independent attempt;
+ten-minute restore-command budget per configured application by default, with
+bounded owned-process termination grace. A reviewed
+`validation.dependencyRestoreTimeoutMinutes` integer from 1 to 60 can set a
+repository-specific per-application allowance; invalid values block preparation.
+Configuring additional applications does not
+shorten another application's allowance. Each restore gets an independent attempt;
 one missing folder, failure or timeout does not starve other applications.
 Setup records a separate passed/blocked prerequisite, not a passed test. Restore
 failures retain only bounded diagnostic codes in the review prompt; independent
@@ -188,6 +208,16 @@ analysis; only `needs-fix` continues in the same session, retaining its comparis
 through authentication pauses. A deployment gap requires a known, different
 deployed commit. Profile/helper approval, ordinary authentication, read-only
 business-data access and normal publication gates remain unchanged.
+An `unknown` version comparison retains the agent's evidence-backed summary
+instead of prepending generic uncertainty that obscures the finding. It still
+cannot enter the fix/PR phase. For security findings, the reporting prompt
+requires the advisory's explicit remediation or dismissal condition, the
+observed usage that matches it, and why that does or does not justify a source
+change. Indirect usage or a dismissed alert alone is insufficient. A supported
+no-code recommendation remains distinct from an existing source fix,
+deployment, scanner clearance or work-item closure; feedback names the next
+authorized reconciliation action and preserves missing evidence and actual
+validation limits.
 The fix handoff explicitly ends only the completed review phase's source/PR
 prohibitions; it does not widen runtime permissions. Agency resumes retain its
 own `--session-id` as well as the underlying Copilot `--resume` identity.

@@ -195,7 +195,9 @@ test("empty Jest function properties remain reviewable without permitting author
   for (const source of [
     "jest.mock('./access', () => ({ checkOperationAuthorizationAsync: jest.fn(), }));",
     "const access = { verifyAuthorization: jest.fn() };",
-    "const access = {\n\tcheckAuthorization:\tjest.fn()\t,\n};"
+    "const access = {\n\tcheckAuthorization:\tjest.fn()\t,\n};",
+    "const access = {\n\tcheckAuthorization: jest.fn()\n};",
+    "const access = {\r\n\tcheckAuthorization: jest.fn()\r\n};"
   ]) {
     for (const padding of ["", " ".repeat(9000)]) {
       const prompt = runtimePermissionPrompt({ kind: "write", fileName: "src/access.test.ts", diff: padding + source });
@@ -209,6 +211,7 @@ test("empty Jest function properties remain reviewable without permitting author
     "const headers = { authorization: jest.fn() };",
     'const access = { checkAuthorization: jest.fn("synthetic-private-value") };',
     'const access = { checkAuthorization: jest.fn().mockReturnValue("synthetic-private-value") };',
+    'const access = { checkAuthorization: jest.fn()\n.mockReturnValue("synthetic-private-value") };',
     "const access = { checkAuthorization: jest.fn(dynamicValue) };",
     "const checkAuthorization = jest.fn();",
     'const headers = { "checkAuthorization": "jest.fn()" };',

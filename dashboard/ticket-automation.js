@@ -821,11 +821,10 @@ Return outcome "analysis", "blocked" or "failed", never "draft-pr". For analysis
     }
     onComparison(comparison);
     if (comparison.finding !== "needs-fix") {
-      let conclusion = comparison.finding === "already-fixed"
-        ? "An existing fix was identified in the latest target code; no duplicate fix PR was created."
-        : "Latest target code reviewed; the required change remains unconfirmed. No fix or PR phase was started.";
+      if (comparison.finding === "unknown") { return result; }
+      let conclusion = "An existing fix was identified in the latest target code; no duplicate fix PR was created.";
       if (comparison.deployedCommit) {
-        conclusion = comparison.finding === "already-fixed" && comparison.deployedCommit !== comparison.latestCommit
+        conclusion = comparison.deployedCommit !== comparison.latestCommit
           ? "Deployment gap identified; the fix already exists in the pinned target. No duplicate fix PR was created."
           : "No new fix or PR phase was started.";
       }

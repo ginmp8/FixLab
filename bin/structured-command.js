@@ -24,9 +24,9 @@ const MAX_TIMEOUT_SECONDS = 2_147_483;
 const HEADER_SECRET_PATTERN =
   /(\b(?:authorization|proxy-authorization|cookie|set-cookie)\s*:\s*).+$/gimu;
 const SECRET_PATTERN =
-  /((?:"|')?(?:password|passwd|secret|token|authorization|bearer|cookie|client[-_]?secret|api[-_]?key)(?:"|')?\s*(?:=|:)\s*)(?:(?:bearer|basic)\s+)?(?:"[^"]*"|'[^']*'|[^\s,;]+)/giu;
+  /((?:"|')?(?:password|passwd|secret|token|authorization|bearer|cookie|client[-_]?secret|api[-_]?key|account[-_]?key|access[-_]?key)(?:"|')?\s*(?:=|:)\s*)(?:(?:bearer|basic)\s+)?(?:"[^"]*"|'[^']*'|[^\s,;]+)/giu;
 const SECRET_ARGUMENT_PATTERN =
-  /(--(?:password|passwd|secret|token|authorization|bearer|cookie|client-secret|api-key)\s+)(?:"[^"]*"|'[^']*'|[^\s]+)/giu;
+  /(--(?:password|passwd|secret|token|authorization|bearer|cookie|client-secret|api-key|account[-_]?key|access[-_]?key)\s+)(?:"[^"]*"|'[^']*'|[^\s]+)/giu;
 const AUTH_SCHEME_PATTERN = /(\b(?:bearer|basic)\s+)[^\s"',;]+/giu;
 const CREDENTIAL_URL_PATTERN = /(https?:\/\/[^:\s/]+:)[^@\s]+@/giu;
 

@@ -2899,6 +2899,105 @@ test("POST checkbox write consent is origin-bound, job-scoped and never recovere
   }
 });
 
+test("queued jobs retain their reviewed profile across phase changes and dashboard recovery", async () => {
+  for (const initiallyStaged of [false, true]) {
+    const repository = createGitRepository();
+    const profile = validProfile({ environments: ["dev"] });
+    const phases = { syntheticScript: "test:synthetic", businessWriteScript: "test:business" };
+    if (initiallyStaged) { profile.browserAutomation.validationPhases = phases; }
+    writeFileSync(join(repository, "package.json"), JSON.stringify({
+      scripts: { "test:synthetic": "node -e \"process.exit(0)\"",
+        "test:business": "node -e \"process.exit(0)\"",
+        "test:changed": "node -e \"process.exit(0)\"" }
+    }));
+    const profilePath = join(repository, ".github", "fixlab", "repository-profile.json");
+    writeFileSync(profilePath, JSON.stringify(profile));
+    let launches = 0;
+    const executor = () => {
+      launches += 1;
+      return { completion: Promise.resolve({ code: 1 }), terminate() {} };
+    };
+    let running = await startDashboard(repository, executor);
+    try {
+      const post = () => jsonRequest(running.url, "/api/jobs", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ request: "Use only the reviewed phases.", mode: "validate-only",
+          allowPostRequests: false, ...(initiallyStaged ? { targetEnvironment: "dev" } : {}) })
+      });
+      assert.equal((await post()).response.status, 202);
+      await new Promise(resolve => setTimeout(resolve, 0));
+      const queued = await post();
+      assert.equal(queued.body.queued, true, JSON.stringify(queued.body));
+      profile.browserAutomation.validationPhases = { ...phases,
+        businessWriteScript: initiallyStaged ? "test:changed" : phases.businessWriteScript };
+      writeFileSync(profilePath, JSON.stringify(profile));
+      if (initiallyStaged) {
+        await running.dashboard.close();
+        running = await startDashboard(repository, executor);
+      }
+      const dismissed = await jsonRequest(running.url, "/api/job/dismiss", { method: "POST" });
+      assert.equal(dismissed.response.status, 202, JSON.stringify(dismissed.body));
+      const status = (await jsonRequest(running.url, "/api/job")).body;
+      assert.equal(launches, 1, "A changed phase contract must not launch the queued executor.");
+      assert.equal(status.job.status, "failed");
+      assert.match(status.job.error, /profile changed.*new.*reviewed job/iu);
+    } finally {
+      await running.dashboard.close();
+      rmSync(repository, { recursive: true, force: true });
+    }
+  }
+});
+
+test("business writes require a durable dashboard history destination before dispatch", async () => {
+  const repository = createRepository();
+  const profile = validProfile({ environments: ["dev"] });
+  profile.browserAutomation.validationPhases = {
+    syntheticScript: "test:synthetic", businessWriteScript: "test:business"
+  };
+  profile.browserAutomation.testSynthesis.defaultDataSource = "non-production-approved";
+  profile.browserAutomation.testSynthesis.mutationMode = "approved-write";
+  profile.browserAutomation.dataSafety.devWrite = {
+    allowAll: true, origins: ["https://api.dev.example.test"],
+    scope: "api://fixture/write", sessionHelper: "session.mjs"
+  };
+  writeFileSync(join(repository, "session.mjs"), "throw new Error('No authentication in this fixture');");
+  writeFileSync(join(repository, "package.json"), JSON.stringify({ scripts: {
+    "test:synthetic": "node -e \"process.exit(0)\"",
+    "test:business": "node -e \"require('node:fs').writeFileSync('unexpected-business-start.txt','started')\""
+  } }));
+  writeFileSync(join(repository, ".github", "fixlab", "repository-profile.json"), JSON.stringify(profile));
+  const running = await startDashboard(repository, () => ({ completion: new Promise(() => {}) }));
+  try {
+    git(repository, ["init", "--quiet"]);
+    git(repository, ["config", "user.email", "fixlab@example.invalid"]);
+    git(repository, ["config", "user.name", "FixLab Test"]);
+    git(repository, ["add", "."]);
+    git(repository, ["commit", "--quiet", "-m", "Initialize after dashboard startup"]);
+    const created = await jsonRequest(running.url, "/api/jobs", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ request: "Validate only fixture commands.", mode: "playwright-only",
+        targetEnvironment: "dev" })
+    });
+    assert.equal(created.response.status, 202, created.body.error);
+    const gate = gateId => jsonRequest(running.url, "/api/validation/run", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ jobId: created.body.job.id, gateId, repository })
+    });
+    const synthetic = await gate("live-synthetic");
+    assert.equal(synthetic.response.status, 200, JSON.stringify(synthetic.body));
+    assert.equal(synthetic.body.status, 0, synthetic.body.summary);
+    const business = await gate("live-business-write");
+    assert.equal(business.response.status, 400, JSON.stringify(business.body));
+    assert.match(business.body.error, /durably recorded in dashboard history/u);
+    assert.equal(existsSync(join(repository, "unexpected-business-start.txt")), false);
+    assert.equal((await gate("live-business-write")).response.status, 400,
+      "An uncertain recorded attempt must never be retried.");
+  } finally {
+    await running.dashboard.close();
+    rmSync(repository, { recursive: true, force: true });
+  }
+});
+
 test("staged job admission requires explicit DEV rather than the single-environment fallback", async () => {
   const repository = createGitRepository();
   const profile = validProfile({ environments: ["dev"] });

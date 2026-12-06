@@ -722,6 +722,8 @@ function dashboardSnapshot(job) {
     workspaceStash: job.workspaceStash ?? null,
     validationIntent: job.validationIntent ?? "full",
     validationBaseline: job.validationBaseline ?? null,
+    validationProfileRevision: job.validationProfileRevision,
+    explicitTargetEnvironment: job.explicitTargetEnvironment === true,
     validationHistory: job.validationSession?.executedGates() ?? job.validationHistory ?? null,
     workflow: job.workflow ?? { mode: "strict" },
     intakeSource: job.intakeSource,
@@ -771,10 +773,24 @@ function dashboardSnapshot(job) {
   };
 }
 
+function reviewedJobProfile(job, repository) {
+  const profile = loadRepositoryProfile(repository);
+  if (job.validationProfileRevision !== undefined &&
+      job.validationProfileRevision !== hash(JSON.stringify(profile))) {
+    throw new Error("The repository profile changed since job admission; start a newly reviewed job.");
+  }
+  if (stagedLiveValidationGates(profile).length && !job.skipLiveTests && !job.deferValidation &&
+      (job.explicitTargetEnvironment !== true || !/^dev$/iu.test(job.targetEnvironment ?? ""))) {
+    throw new Error("Staged validation requires a newly reviewed job with explicitly selected DEV.");
+  }
+  return profile;
+}
+
 function initializeJobValidation(job, repository) {
+  const profile = reviewedJobProfile(job, repository);
   job.validationSession ??= new ValidationSession(
     repository,
-    loadRepositoryProfile(repository),
+    profile,
     job.mode,
     {
       validationIntent: job.validationIntent,
@@ -4173,7 +4189,7 @@ export function createDashboardServer({
 
   function recordBusinessWriteStart() {
     persistDashboardState();
-    if (dashboardHistoryWarning) {
+    if (!dashboardHistoryPath || dashboardHistoryWarning) {
       throw new Error("Business-write execution cannot start until its attempt is durably recorded in dashboard history.");
     }
   }
@@ -4284,6 +4300,7 @@ export function createDashboardServer({
   }
 
   async function startJob(job, prompt, resume = false) {
+    const currentProfile = reviewedJobProfile(job, resolvedRepository);
     sessions.checkpoint(false);
     if (!assignedWorkspace) {
       assignedWorkspace = assignedJobWorktree({ repository: resolvedRepository, jobId: job.id,
@@ -4292,7 +4309,7 @@ export function createDashboardServer({
         executorLease = createExecutorLease(resolvedRepository, sessions.id, { worktree: true });
       }
     }
-    if (needsJobWorktree(resolvedRepository, loadRepositoryProfile(resolvedRepository), job.mode) &&
+    if (needsJobWorktree(resolvedRepository, currentProfile, job.mode) &&
         assignedWorkspace?.jobId !== job.id) {
       return assignJobWorkspace(job, prompt);
     }
@@ -4335,7 +4352,6 @@ export function createDashboardServer({
     if (job.runtime !== runtime) {
       throw new Error("Saved job runtime does not match this dashboard; reconnect using its originating runtime.");
     }
-    const currentProfile = loadRepositoryProfile(resolvedRepository);
     const analysisSources = configuredAnalysisEvidence(resolvedRepository, currentProfile, job.targetEnvironment);
     const evidenceContext = analysisEvidenceContext(analysisSources);
     if (evidenceContext) { prompt += `\n\n${evidenceContext}`; }
@@ -7572,6 +7588,8 @@ ${validation.gates.some(gate => gate.liveTestPhase) ? "- Staged DEV validation: 
       const job = {
         id: jobId,
         createdAt: new Date().toISOString(),
+        validationProfileRevision: hash(JSON.stringify(repositoryProfile)),
+        explicitTargetEnvironment: Boolean(body.targetEnvironment?.trim()),
         request: requestText,
         requestType,
         validationIntent,
