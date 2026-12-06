@@ -21,29 +21,29 @@ export const MAX_SCREENSHOT_BYTES = 2 * 1024 * 1024;
 export const MAX_SCREENSHOT_TOTAL_BYTES = 8 * 1024 * 1024;
 const metadataHtmlTags = /<(?:[^"'<>]|"[^"]*"|'[^']*')*>/gu;
 
-function stripMetadataHtmlTags(value) {
+function metadataHtmlRepresentations(value, tags) {
+  const candidates = [];
   for (let pass = 0; pass < 16; pass++) {
-    const next = value.replace(metadataHtmlTags, "");
-    if (next === value) { return value; }
-    value = next;
+    const stripped = stripIgnoredHtmlElements(value, "").replace(tags, "");
+    const decoded = decodeAzureDevOpsHtmlEntities(stripped)
+      .replace(/&colon;/giu, ":").replace(/&sol;/giu, "/")
+      .replace(/&commat;/giu, "@").replace(/&equals;/giu, "=")
+      .replace(/&Tab;/giu, "\t").replace(/&NewLine;/giu, "\n");
+    candidates.push(stripped, decoded, decoded.replace(/[\t\r\n]/gu, ""));
+    if (decoded === value) { return candidates; }
+    value = decoded;
   }
   return null;
 }
 
 export function metadataTextRepresentations(value) {
-  const stripped = stripMetadataHtmlTags(value);
-  if (stripped === null) { return null; }
-  const decoded = sanitizeAzureDevOpsHtml(stripped)
-    .replace(/&colon;/giu, ":").replace(/&sol;/giu, "/")
-    .replace(/&commat;/giu, "@").replace(/&equals;/giu, "=")
-    .replace(/&Tab;/giu, "\t").replace(/&NewLine;/giu, "\n");
-  const joined = stripMetadataHtmlTags(decoded);
-  if (joined === null) { return null; }
+  const joined = metadataHtmlRepresentations(value, metadataHtmlTags);
+  const displayFragments = metadataHtmlRepresentations(value, /<[^>]+>/gu);
+  if (joined === null || displayFragments === null) { return null; }
   return [
     value,
     sanitizeAzureDevOpsHtml(value),
-    joined,
-    joined.replace(/[\t\r\n]/gu, "")
+    ...new Set([...joined, ...displayFragments])
   ];
 }
 
@@ -331,16 +331,14 @@ export function parseAzureDevOpsWorkItem(value, profile = {}) {
   };
 }
 
-export function sanitizeAzureDevOpsHtml(value) {
-  if (typeof value !== "string" || !value.trim()) {
-    return "";
-  }
+function stripIgnoredHtmlElements(value, replacement) {
   return value
-    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, " ")
-    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, " ")
-    .replace(/<(?:br|\/p|\/div|\/li|\/h[1-6])\s*\/?>/gi, "\n")
-    .replace(/<li\b[^>]*>/gi, "- ")
-    .replace(/<[^>]+>/g, " ")
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, replacement)
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, replacement);
+}
+
+function decodeAzureDevOpsHtmlEntities(value) {
+  return value
     .replace(/&nbsp;/gi, " ")
     .replace(/&amp;/gi, "&")
     .replace(/&lt;/gi, "<")
@@ -350,7 +348,17 @@ export function sanitizeAzureDevOpsHtml(value) {
     .replace(/&#(\d+);/g, (_, code) => String.fromCodePoint(Number(code)))
     .replace(/&#x([0-9a-f]+);/gi, (_, code) =>
       String.fromCodePoint(Number.parseInt(code, 16))
-    )
+    );
+}
+
+export function sanitizeAzureDevOpsHtml(value) {
+  if (typeof value !== "string" || !value.trim()) {
+    return "";
+  }
+  return decodeAzureDevOpsHtmlEntities(stripIgnoredHtmlElements(value, " ")
+    .replace(/<(?:br|\/p|\/div|\/li|\/h[1-6])\s*\/?>/gi, "\n")
+    .replace(/<li\b[^>]*>/gi, "- ")
+    .replace(/<[^>]+>/g, " "))
     .replace(/[ \t]+\n/g, "\n")
     .replace(/\n[ \t]+/g, "\n")
     .replace(/[ \t]{2,}/g, " ")

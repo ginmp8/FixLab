@@ -112,6 +112,13 @@ whitespace, including attributed tags with quoted delimiters; ordinary display
 formatting is unchanged. Tag joining reaches a bounded fixed point before and
 after decoding; malformed nesting exceeding that budget is omitted, not returned
 as a partially classified value.
+Classification removes ignored script/style content without inserting whitespace,
+decodes entities before any whitespace collapsing, and checks both quote-aware
+tag joins and the fragments the existing display tag removal can expose. Every
+intermediate joined/decoded representation is checked, not just the fixed point.
+The display and classification paths share ignored-content and entity helpers;
+security discovery classifies the original value once rather than recursively
+rebuilding those representations for every candidate.
 Classification removes ASCII tab/CR/LF only in an additional URL-normalized
 representation. Valid serialized JSON keys and nested serialized text use
 bounded decoding for AccountKey/AccessKey detection and command-log redaction;
