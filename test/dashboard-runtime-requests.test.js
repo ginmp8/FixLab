@@ -191,6 +191,41 @@ test("typed boolean authorization state is reviewable without exposing credentia
   }
 });
 
+test("empty Jest function properties remain reviewable without permitting authorization values", () => {
+  for (const source of [
+    "jest.mock('./access', () => ({ checkOperationAuthorizationAsync: jest.fn(), }));",
+    "const access = { verifyAuthorization: jest.fn() };",
+    "const access = {\n\tcheckAuthorization:\tjest.fn()\t,\n};"
+  ]) {
+    for (const padding of ["", " ".repeat(9000)]) {
+      const prompt = runtimePermissionPrompt({ kind: "write", fileName: "src/access.test.ts", diff: padding + source });
+      assert.equal(prompt.canUseFileTrust, true);
+      assert.equal(prompt.canApprove, padding.length === 0);
+      if (padding) { assert.deepEqual(prompt.blockedReasons, ["oversized"]); }
+    }
+  }
+  for (const source of [
+    "const headers = { Authorization: jest.fn() };",
+    "const headers = { authorization: jest.fn() };",
+    'const access = { checkAuthorization: jest.fn("synthetic-private-value") };',
+    'const access = { checkAuthorization: jest.fn().mockReturnValue("synthetic-private-value") };',
+    "const access = { checkAuthorization: jest.fn(dynamicValue) };",
+    "const checkAuthorization = jest.fn();",
+    'const headers = { "checkAuthorization": "jest.fn()" };',
+    'const access = { checkAuthorization: jest.fn(), Authorization: "synthetic-private-value" };',
+    'const access = { checkAuthorization: jest.fn(), token: "synthetic-private-value" };',
+    'const access = { checkAuthorization: jest.fn() }; headers.set("Authorization", "synthetic-private-value");'
+  ]) {
+    for (const padding of ["", " ".repeat(9000)]) {
+      const prompt = runtimePermissionPrompt({ kind: "write", fileName: "src/access.test.ts", diff: padding + source });
+      assert.equal(prompt.canApprove, false);
+      assert.equal(prompt.canUseFileTrust, false);
+      assert.ok(prompt.blockedReasons.includes("sensitive-content"));
+      assert.doesNotMatch(prompt.details, /synthetic-private-value/);
+    }
+  }
+});
+
 test("report-only SDK resumes disable every tool and reject inherited broad approval", async () => {
   let resumed = false;
   await runCopilotSession({

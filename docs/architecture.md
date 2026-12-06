@@ -412,9 +412,12 @@ grants permissions or changes browser ownership.
 Native runtime request classification supplies redacted, reason-specific
 diagnostics and next steps. Authorization source identifiers are not credential
 values. Explicit C# `bool` declarations assigned the literal `true` or `false`
-remain reviewable even when the identifier contains `authorization`; dynamic or
-string assignments, authorization headers and credential solicitations remain
-protected. This classification change grants no permission or replay.
+remain reviewable even when the identifier contains `authorization`. Camel-case
+source properties containing `Authorization` assigned an empty `jest.fn()` also
+remain reviewable. Direct authorization keys, mock arguments/chained return values,
+dynamic or string assignments, authorization headers and credential solicitations
+remain protected. Oversized safe mocks still require the existing source-edit
+review; this classification change grants no permission or replay.
 After managed policy resolves, the native SDK may reject one eligible
 unreviewable operation with safe-recovery feedback automatically per executor.
 It creates no grant and never replays that operation. Human denials disable
