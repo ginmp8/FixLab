@@ -2,14 +2,14 @@ import { createHash, randomUUID } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { azureDevOpsCommentFingerprint, createAzureDevOpsTicketClient, formatAzureDevOpsComment, loadRepositoryProfile, resolveArtifactRoot, sanitizeAzureDevOpsHtml } from "./intake.js";
+import { azureDevOpsCommentFingerprint, createAzureDevOpsTicketClient, formatAzureDevOpsComment, loadRepositoryProfile, resolveArtifactRoot, safeMetadataText as safeTicketText, sanitizeAzureDevOpsHtml } from "./intake.js";
 import { spawnSync } from "node:child_process";
 import { safeRuntimeText } from "./runtime-requests.js";
 import { stripVTControlCharacters } from "node:util";
 import { configuredPostSafety } from "./dev-post.js";
 import { createExecutorLease } from "./executor-lease.js";
 import { configuredValidationEnvironments, validateTargetEnvironment } from "./validation-environments.js";
-import { resolveEvidenceRoot, sanitizeCommandOutput } from "../bin/structured-command.js";
+import { resolveEvidenceRoot } from "../bin/structured-command.js";
 import { configuredReviewTeams, PR_TEAM_REVIEW_GUIDANCE } from "./workflow-policy.js";
 import { apiSessionHelper } from "./api-authentication.js";
 import { setupPath } from "./repository-setup.js";
@@ -195,11 +195,6 @@ function automationScope(plan) {
   }));
 }
 
-function safeTicketText(value, limit) {
-  return safeRuntimeText(value, limit) && sanitizeCommandOutput(value) === value &&
-    !/https?:\/\/[^/\s"'<>]+@/iu.test(value);
-}
-
 function recordedText(value, limit = 600) {
   if (!safeTicketText(value, 10000) ||
       /\b(?:password|passwd|secret|token|cookie|connection.?string|private.?key|api[_-]?key)\b/iu.test(value)) {
@@ -352,7 +347,8 @@ function relatedTicketPullRequests(value, plan) {
         typeof pr.isDraft !== "boolean" || pr.webUrl !== url ||
         (pr.title !== undefined && typeof pr.title !== "string") ||
         (pr.targetBranch !== undefined && pr.targetBranch !== null &&
-          (typeof pr.targetBranch !== "string" || !/^[A-Za-z0-9._/-]{1,200}$/u.test(pr.targetBranch)))) {
+          (typeof pr.targetBranch !== "string" || !/^[A-Za-z0-9._/-]{1,200}$/u.test(pr.targetBranch) ||
+            !safeTicketText(pr.targetBranch, 200)))) {
       throw new Error("Linked PR metadata does not match the reviewed repository scope.");
     }
     return { id: pr.id, status: pr.status, isDraft: pr.isDraft,
@@ -1197,7 +1193,7 @@ async function interruptedReview(repository, { workItemId, client }, ownedLock) 
     throw new Error("The work item is no longer in the reviewed active watcher scope; leave it blocked.");
   }
   const current = ticketRevision(item, entry, feedbackFingerprints(state.entries, workItemId));
-  const pullRequests = await client.reviewPullRequests(plan.repository, workItemId);
+  const pullRequests = relatedTicketPullRequests(await client.reviewPullRequests(plan.repository, workItemId), plan);
   const branches = spawnSync("git", [
     "branch", "--list", `*${workItemId}*`, "--format=%(refname:short) %(objectname:short)"
   ], { cwd: repository, encoding: "utf8", windowsHide: true, timeout: 10000, maxBuffer: 64 * 1024 });

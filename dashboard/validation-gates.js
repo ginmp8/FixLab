@@ -495,7 +495,8 @@ export class ValidationSession {
         }
         throw new Error(message);
       };
-      if (!/^dev$/iu.test(io.environment?.FIXLAB_DEV_API_ENVIRONMENT ?? "")) {
+      if (io.explicitTargetEnvironment !== true ||
+          !/^dev$/iu.test(io.environment?.FIXLAB_DEV_API_ENVIRONMENT ?? "")) {
         block("Staged live validation requires the owning job's explicit DEV environment.");
       }
       if (gate.liveTestPhase === "business-write") {

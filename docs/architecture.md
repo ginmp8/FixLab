@@ -77,7 +77,11 @@ Job admission retains a hash of the reviewed repository profile and whether the
 environment was explicitly selected. Queued and recovered jobs check that
 identity before workspace preparation or executor startup; changed profiles
 require a newly reviewed job. Staged live validation never upgrades an inferred
-environment into explicit DEV consent. A business-write command must have a
+environment into explicit DEV consent: both automatic and manually selected
+gates enforce the job's retained explicit selection at execution. Deferred code
+work remains admissible without authorizing those gates. A fresh restart pins
+the current reviewed profile while preserving, not inventing, the environment
+choice and clearing prior executor grants. A business-write command must have a
 durable dashboard history destination and successfully record its attempt before
 dispatch. Missing history and persistence errors both block the command.
 Specific live/DEV/PPE/database policy changes retain their actionable diagnostics
@@ -85,8 +89,10 @@ before the general revision check. Recovery questions use recorded blocked-stage
 reasons when no job error exists, rather than asking for an unexplained retry.
 This is reporting only: no request is approved and no executor is resumed.
 
-Linked PR metadata uses the shared command-output credential filter before
-entering prompts or history, including AccountKey and AccessKey assignments.
+Linked PR metadata uses shared runtime-text and command-output credential checks
+before normal investigations or interrupted-recovery responses, including
+AccountKey and AccessKey assignments. Sensitive target branches are rejected
+before entering history, prompts or feedback.
 Ordinary descriptions of key handling remain readable. Empty authorization
 function Jest mocks remain reviewable with LF or CRLF before the final object
 brace; argument-bearing mocks, chained mocks and actual header values remain

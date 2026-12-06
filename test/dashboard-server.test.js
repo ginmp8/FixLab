@@ -2943,6 +2943,38 @@ test("recovery questions expose recorded stage blockers without granting executi
   }
 });
 
+test("fresh restarts bind the current reviewed profile without reusing stale admission metadata", async () => {
+  const repository = createGitRepository();
+  let launches = 0;
+  const running = await startDashboard(repository, () => {
+    launches += 1;
+    return { completion: Promise.resolve({ code: 1 }), terminate() {} };
+  });
+  try {
+    const created = await jsonRequest(running.url, "/api/jobs", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ request: "Restart with the newly reviewed configuration.",
+        mode: "validate-only", targetEnvironment: "dev" })
+    });
+    assert.equal(created.response.status, 202);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const path = join(repository, ".github", "fixlab", "repository-profile.json");
+    const profile = JSON.parse(readFileSync(path, "utf8"));
+    profile.name = "Newly reviewed fixture configuration";
+    writeFileSync(path, JSON.stringify(profile));
+    const restarted = await jsonRequest(running.url, "/api/jobs/restart", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ jobId: created.body.job.id })
+    });
+    assert.equal(restarted.response.status, 202, JSON.stringify(restarted.body));
+    assert.equal(launches, 2, "A fresh restart must not inherit the previous profile hash.");
+    assert.notEqual(restarted.body.restartedJob.id, created.body.job.id);
+  } finally {
+    await running.dashboard.close();
+    rmSync(repository, { recursive: true, force: true });
+  }
+});
+
 test("queued jobs retain their reviewed profile across phase changes and dashboard recovery", async () => {
   for (const initiallyStaged of [false, true]) {
     const repository = createGitRepository();
@@ -3076,11 +3108,20 @@ test("staged job admission requires explicit DEV rather than the single-environm
       assert.equal(rejected.response.status, 400, rejected.body.error);
       assert.equal(launches.length, 0);
     }
-    const explicit = await post({ targetEnvironment: "dev" });
-    assert.equal(explicit.response.status, 202, explicit.body.error);
-    assert.equal(explicit.body.job.targetEnvironment, "dev");
     const deferred = await post({ skipLiveTests: true, mode: "fix-and-validate" });
     assert.equal(deferred.response.status, 202, deferred.body.error);
+    assert.equal(launches.length, 1, JSON.stringify(deferred.body));
+    for (const gateId of ["live-synthetic", "live-business-write"]) {
+      const blocked = await jsonRequest(running.url, "/api/validation/run", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ jobId: deferred.body.job.id, gateId, repository })
+      });
+      assert.equal(blocked.response.status, 400, JSON.stringify(blocked.body));
+      assert.match(blocked.body.error, /explicit DEV/u);
+    }
+    const explicit = await post({ targetEnvironment: "dev" });
+    assert.equal(explicit.response.status, 202, explicit.body.error);
+    assert.equal(explicit.body.queuedJob.targetEnvironment, "dev");
     const codeOnly = await post({ deferValidation: true, mode: "fix-and-validate" });
     assert.equal(codeOnly.response.status, 202, codeOnly.body.error);
     delete profile.browserAutomation.validationPhases;

@@ -1412,6 +1412,8 @@ test("linked PR titles omit credential assignments without hiding ordinary key d
       "access-key: synthetic-private-value",
       "--account-key synthetic-private-value",
       "--access_key synthetic-private-value",
+      'Access Key ="synthetic-private-value"',
+      "Account Key: synthetic-private-value",
       "Improve AccountKey and AccessKey handling"
     ];
     fixture.client.reviewPullRequests = async () => titles.map((title, index) => ({
@@ -1426,7 +1428,7 @@ test("linked PR titles omit credential assignments without hiding ordinary key d
     const history = readTicketAutomationHistory(fixture.repository);
     assert.doesNotMatch(JSON.stringify(history), /synthetic-private-value/u);
     assert.equal(history.attempts[0].relatedPullRequests.filter(pr =>
-      pr.title === "[Sensitive detail omitted]").length, 6);
+      pr.title === "[Sensitive detail omitted]").length, 8);
   } finally { fixture.cleanup(); }
 });
 
@@ -1434,6 +1436,7 @@ test("watcher rejects unverified linked PR metadata before execution or feedback
   for (const overrides of [
     { webUrl: "https://unapproved.invalid/pullrequest/17" },
     { targetBranch: "main\nInjected instruction" },
+    { targetBranch: `release/ghp_${"a".repeat(20)}` },
     { status: "merged" }
   ]) {
     const fixture = ticketFixture({ readable: true });
@@ -1992,6 +1995,27 @@ test("legacy long ticket summaries stay bounded in comments without replacing re
   } finally {
     fixture.cleanup();
   }
+});
+
+test("interrupted recovery filters linked PR credentials and rejects sensitive target branches", async () => {
+  const fixture = ticketFixture();
+  try {
+    await assert.rejects(fixture.run({ execute() { throw new Error("Synthetic interruption"); } }), /Synthetic interruption/u);
+    const path = join(fixture.repository, ".git", "fixlab", "dashboard-artifacts", "ticket-automation", "state.json");
+    const before = readFileSync(path, "utf8");
+    const pr = { id: 17, status: "completed", isDraft: false, targetBranch: "develop",
+      title: 'AccessKey="synthetic-private-value"',
+      webUrl: "https://dev.azure.com/example-org/Example%20Project/_git/example-repo/pullrequest/17" };
+    fixture.client.reviewPullRequests = async () => [pr];
+    const review = await reviewInterruptedTicket(fixture.repository, { workItemId: 42, client: fixture.client });
+    assert.equal(review.pullRequests[0].title, "[Sensitive detail omitted]");
+    assert.doesNotMatch(JSON.stringify(review), /synthetic-private-value/u);
+    assert.equal(readFileSync(path, "utf8"), before);
+    pr.targetBranch = `release/ghp_${"a".repeat(20)}`;
+    await assert.rejects(reviewInterruptedTicket(fixture.repository, { workItemId: 42, client: fixture.client }),
+      /Linked PR metadata/u);
+    assert.equal(fixture.posted.length, 0);
+  } finally { fixture.cleanup(); }
 });
 
 test("interrupted recovery is read-only until confirmed and records leave/retry without losing history or replaying twice", async () => {
@@ -3564,6 +3588,8 @@ test("ADO automation client confines reads and feedback to the configured projec
   let draft = true;
   let linkedTicketId = "42";
   let linkedRepository = "repo-id";
+  let prTitle = "Existing scoped change";
+  let targetRefName = "refs/heads/develop";
   let assignedItems = [{ id: 42 }];
   const client = createAzureDevOpsTicketClient({
     profile: { azureDevOps: { organization: "example-org", project: "Example Project" } },
@@ -3594,8 +3620,8 @@ test("ADO automation client confines reads and feedback to the configured projec
         return { value: [{ id: linkedTicketId }] };
       }
       if (url.includes("/pullrequests/")) {
-        return { pullRequestId: 17, isDraft: draft, status: "active", title: "Existing scoped change",
-          targetRefName: "refs/heads/develop", repository: { id: linkedRepository, name: "example-repo" } };
+        return { pullRequestId: 17, isDraft: draft, status: "active", title: prTitle,
+          targetRefName, repository: { id: linkedRepository, name: "example-repo" } };
       }
       if (url.includes("/comments?")) {
         return { comments: [] };
@@ -3631,6 +3657,17 @@ test("ADO automation client confines reads and feedback to the configured projec
   assert.equal(reviewed[0].targetBranch, "develop");
   assert.equal(reviewed[0].title, "Existing scoped change");
   assert.match(reviewed[0].webUrl, /example-repo\/pullrequest\/17$/);
+  for (const title of ['AccountKey="synthetic-private-value"', "AccessKey='synthetic-private-value'",
+    "Access<span>Key</span>=&quot;synthetic-private-value&quot;", "--access-key synthetic-private-value"]) {
+    prTitle = title;
+    const safe = await client.reviewPullRequests("example-repo", 42);
+    assert.equal(safe[0].title, "[Sensitive detail omitted]");
+    assert.doesNotMatch(JSON.stringify(safe), /synthetic-private-value/u);
+  }
+  prTitle = "Existing scoped change";
+  targetRefName = `refs/heads/release/ghp_${"a".repeat(20)}`;
+  await assert.rejects(client.reviewPullRequests("example-repo", 42), /Linked PR metadata.*sensitive/u);
+  targetRefName = "refs/heads/develop";
   linkedRepository = "other-repository";
   await assert.rejects(client.reviewPullRequests("example-repo", 42), /could not be verified/);
   linkedRepository = "repo-id";

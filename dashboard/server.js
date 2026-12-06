@@ -4258,13 +4258,15 @@ export function createDashboardServer({
       ? source
       : restoreDashboardJob(source, resolvedRepository);
     const createdAt = new Date().toISOString();
+    const profile = loadRepositoryProfile(resolvedRepository);
     const snapshot = {
       ...dashboardSnapshot(sourceJob),
+      validationProfileRevision: hash(JSON.stringify(profile)),
       id: randomUUID(),
       fileAccess: null,
       sourceEditReview: null,
       runtimeDirectoryGrants: [],
-      workflow: configuredWorkflow(loadRepositoryProfile(resolvedRepository)),
+      workflow: configuredWorkflow(profile),
       status,
       createdAt,
       startedAt: status === "running" ? createdAt : null,
@@ -4286,7 +4288,7 @@ export function createDashboardServer({
       manualLocalhostPending: false,
       manualLocalhostResult: null,
       testEvidence: configuredTestSynthesis(
-        loadRepositoryProfile(resolvedRepository),
+        profile,
         sourceJob.testEvidence.selectedMutationMode ?? "",
         sourceJob.testEvidence.allowPostRequests,
         sourceJob.targetEnvironment
@@ -5546,7 +5548,8 @@ ${validation.gates.some(gate => gate.liveTestPhase) ? "- Staged DEV validation: 
           body.gateId,
           body.repository,
           loadRepositoryProfile(resolvedRepository),
-          { jobId: job.id, onBusinessWriteStart: recordBusinessWriteStart,
+          { jobId: job.id, explicitTargetEnvironment: job.explicitTargetEnvironment === true,
+            onBusinessWriteStart: recordBusinessWriteStart,
             environment: { FIXLAB_HELPER_ROOT: packageRoot,
             FIXLAB_REPOSITORY: resolvedRepository, FIXLAB_DEV_API_ENVIRONMENT: job.targetEnvironment ?? "",
             FIXLAB_DEV_API_MUTATION_MODE: job.testEvidence.mutationMode,
@@ -5625,7 +5628,8 @@ ${validation.gates.some(gate => gate.liveTestPhase) ? "- Staged DEV validation: 
               if (operation.cancelled) {break;}
               const result = await job.validationSession.run(gate.id, resolvedRepository,
                 loadRepositoryProfile(resolvedRepository), {
-                  jobId: job.id, onBusinessWriteStart: recordBusinessWriteStart, environment: {
+                  jobId: job.id, explicitTargetEnvironment: job.explicitTargetEnvironment === true,
+                  onBusinessWriteStart: recordBusinessWriteStart, environment: {
                   FIXLAB_HELPER_ROOT: packageRoot, FIXLAB_REPOSITORY: resolvedRepository,
                   FIXLAB_DEV_API_ENVIRONMENT: job.targetEnvironment ?? "",
                   FIXLAB_DEV_API_MUTATION_MODE: job.testEvidence.mutationMode,

@@ -85,25 +85,25 @@ function stagedFixture() {
   writeFileSync(join(repository, ".github", "fixlab", "repository-profile.json"), JSON.stringify(profile));
   const environment = { FIXLAB_DEV_API_ENVIRONMENT: "DEV", FIXLAB_DEV_API_MUTATION_MODE: "approved-write",
     FIXLAB_DEV_API_SELECTED_MUTATION_MODE: "" };
-  return { repository, profile, environment };
+  return { repository, profile, environment, execution: { environment, explicitTargetEnvironment: true } };
 }
 
 test("staged DEV commands require real ordered runner results and never replay business writes", async () => {
-  const { repository, profile, environment } = stagedFixture();
+  const { repository, profile, execution } = stagedFixture();
   try {
     const session = new ValidationSession(repository, profile, "playwright-only", { advisory: true });
     assert.deepEqual(session.gates.map(gate => gate.id), ["live-synthetic", "live-business-write"]);
     assert.equal(session.summary().fullValidationPassed, false);
     await assert.rejects(session.run("live-business-write", repository, profile, {
-      environment, spawn() { assert.fail("Blocked writes must not start a child process"); }
+      ...execution, spawn() { assert.fail("Blocked writes must not start a child process"); }
     }), /fresh successful synthetic/);
     assert.equal(session.summary().gates[1].status, "blocked");
-    const synthetic = await session.run("live-synthetic", repository, profile, { environment });
+    const synthetic = await session.run("live-synthetic", repository, profile, execution);
     assert.equal(synthetic.status, 0, synthetic.summary);
     assert.equal(session.summary().fullValidationPassed, false);
     let recorded = false;
     const written = await session.run("live-business-write", repository, profile, {
-      environment, onBusinessWriteStart() {
+      ...execution, onBusinessWriteStart() {
         assert.equal(session.executedGates().gates.find(gate => gate.id === "live-business-write").status, "running");
         recorded = true;
       }
@@ -112,7 +112,7 @@ test("staged DEV commands require real ordered runner results and never replay b
     assert.equal(recorded, true);
     assert.equal(session.verify().fullValidationPassed, true);
     await assert.rejects(session.run("live-business-write", repository, profile, {
-      environment, spawn() { assert.fail("A completed business command must not be replayed"); }
+      ...execution, spawn() { assert.fail("A completed business command must not be replayed"); }
     }), /already attempted/);
     assert.equal(session.summary().gates[1].status, "passed");
     writeFileSync(join(repository, "session.mjs"), "// Changed ignored helper");
@@ -120,19 +120,38 @@ test("staged DEV commands require real ordered runner results and never replay b
   } finally { rmSync(repository, { recursive: true, force: true }); }
 });
 
-test("staged business attempts survive recovery and missing history never authorizes a replay", async () => {
+test("staged gate execution cannot infer explicit DEV from the effective environment or synthetic proof", async () => {
   const { repository, profile, environment } = stagedFixture();
+  try {
+    const session = new ValidationSession(repository, profile, "playwright-only");
+    const synthetic = await session.run("live-synthetic", repository, profile, {
+      environment, explicitTargetEnvironment: true
+    });
+    assert.equal(synthetic.status, 0, synthetic.summary);
+    for (const explicitTargetEnvironment of [false, undefined]) {
+      for (const gate of ["live-business-write", "live-synthetic"]) {
+        await assert.rejects(session.run(gate, repository, profile, {
+          environment, explicitTargetEnvironment,
+          spawn() { assert.fail("An inferred environment must not dispatch a staged command."); }
+        }), /explicit DEV/u);
+      }
+    }
+  } finally { rmSync(repository, { recursive: true, force: true }); }
+});
+
+test("staged business attempts survive recovery and missing history never authorizes a replay", async () => {
+  const { repository, profile, execution } = stagedFixture();
   try {
     for (const status of ["running", "passed", "failed", "cancelled", "stale"]) {
       const session = new ValidationSession(repository, profile, "playwright-only", {
         history: { complete: true, gates: [{ id: "live-business-write", status }] }
       });
       await assert.rejects(session.run("live-business-write", repository, profile, {
-        environment, spawn() { assert.fail("Recovered attempts must never dispatch again"); }
+        ...execution, spawn() { assert.fail("Recovered attempts must never dispatch again"); }
       }), /already attempted/);
     }
     const unknown = new ValidationSession(repository, profile, "playwright-only", { history: null });
-    await assert.rejects(unknown.run("live-business-write", repository, profile, { environment }),
+    await assert.rejects(unknown.run("live-business-write", repository, profile, execution),
       /history is unavailable/);
   } finally { rmSync(repository, { recursive: true, force: true }); }
 });
@@ -140,7 +159,7 @@ test("staged business attempts survive recovery and missing history never author
 test("staged writes reject failed, changed and recovered synthetic proof", async (t) => {
   for (const change of ["failed", "source", "helper", "recovered"]) {
     await t.test(change, async () => {
-      const { repository, profile, environment } = stagedFixture();
+      const { repository, profile, execution } = stagedFixture();
       try {
         if (change === "failed") {
           const path = join(repository, "package.json");
@@ -149,7 +168,7 @@ test("staged writes reject failed, changed and recovered synthetic proof", async
           writeFileSync(path, JSON.stringify(pkg));
         }
         let session = new ValidationSession(repository, profile, "playwright-only");
-        const result = await session.run("live-synthetic", repository, profile, { environment });
+        const result = await session.run("live-synthetic", repository, profile, execution);
         assert.equal(result.status, change === "failed" ? 7 : 0, result.summary);
         if (change === "source") { writeFileSync(join(repository, "source.txt"), "changed"); }
         if (change === "helper") { writeFileSync(join(repository, "session.mjs"), "// Changed helper revision"); }
@@ -157,7 +176,7 @@ test("staged writes reject failed, changed and recovered synthetic proof", async
           session = new ValidationSession(repository, profile, "playwright-only", { history: session.executedGates() });
         }
         await assert.rejects(session.run("live-business-write", repository, profile, {
-          environment, spawn() { assert.fail("Unverified synthetic proof must not unlock writes"); }
+          ...execution, spawn() { assert.fail("Unverified synthetic proof must not unlock writes"); }
         }), /fresh successful synthetic/);
         assert.equal(session.summary().fullValidationPassed, false);
       } finally { rmSync(repository, { recursive: true, force: true }); }
@@ -166,10 +185,10 @@ test("staged writes reject failed, changed and recovered synthetic proof", async
 });
 
 test("staged writes preserve explicit environment, read-only and DEV approval boundaries", async () => {
-  const { repository, profile, environment } = stagedFixture();
+  const { repository, profile, environment, execution } = stagedFixture();
   try {
     const session = new ValidationSession(repository, profile, "playwright-only");
-    const io = { spawn() { assert.fail("An unauthorized command must not run"); } };
+    const io = { ...execution, spawn() { assert.fail("An unauthorized command must not run"); } };
     await assert.rejects(session.run("live-synthetic", repository, profile, {
       ...io, environment: { ...environment, FIXLAB_DEV_API_ENVIRONMENT: "sit" }
     }), /explicit DEV/);

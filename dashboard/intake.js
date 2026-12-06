@@ -13,10 +13,16 @@ import {
 import { request as httpsRequest } from "node:https";
 import { tmpdir } from "node:os";
 import { basename, isAbsolute, join, resolve } from "node:path";
+import { safeRuntimeText } from "./runtime-requests.js";
+import { sanitizeCommandOutput } from "../bin/structured-command.js";
 
 export const MAX_SCREENSHOTS = 5;
 export const MAX_SCREENSHOT_BYTES = 2 * 1024 * 1024;
 export const MAX_SCREENSHOT_TOTAL_BYTES = 8 * 1024 * 1024;
+export function safeMetadataText(value, limit) {
+  return safeRuntimeText(value, limit) && sanitizeCommandOutput(value) === value &&
+    !/https?:\/\/[^/\s"'<>]+@/iu.test(value);
+}
 const azureDevOpsResource = "499b84ac-1321-427f-aa17-267ca6975798";
 const imageTypes = new Map([
   ["image/png", new Set([".png"])],
@@ -1000,11 +1006,16 @@ export function createAzureDevOpsTicketClient({
             pr.repository?.id?.toLowerCase() !== parts[1].toLowerCase()) {
           throw new Error("A linked PR could not be verified in the reviewed repository; inspect its work-item link.");
         }
+        const title = workItemText(pr.title ?? "", 200);
+        const targetBranch = typeof pr.targetRefName === "string" && /^refs\/heads\/[A-Za-z0-9._/-]{1,200}$/u.test(pr.targetRefName)
+          ? pr.targetRefName.slice("refs/heads/".length) : null;
+        if (targetBranch !== null && !safeMetadataText(targetBranch, 200)) {
+          throw new Error("Linked PR metadata contains sensitive target-branch content.");
+        }
         results.push({
           id, status: pr.status, isDraft: pr.isDraft === true,
-          title: workItemText(pr.title ?? "", 200),
-          targetBranch: typeof pr.targetRefName === "string" && /^refs\/heads\/[A-Za-z0-9._/-]{1,200}$/u.test(pr.targetRefName)
-            ? pr.targetRefName.slice("refs/heads/".length) : null,
+          title: safeMetadataText(title, 200) ? title : "[Sensitive detail omitted]",
+          targetBranch,
           webUrl: `https://dev.azure.com/${encodeURIComponent(target.organization)}/${encodeURIComponent(target.project)}/_git/${encodeURIComponent(repository)}/pullrequest/${id}`
         });
       }
