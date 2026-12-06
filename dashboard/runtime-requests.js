@@ -58,7 +58,7 @@ export const AUTOMATIC_PERMISSION_RECOVERY_GUIDANCE =
   "FixLab rejected an unreviewable operation and requested one safe recovery for this executor. " +
   SAFE_RECOVERY_GUIDANCE;
 
-function hasCredentialLikeText(value, depth = 0) {
+export function hasUnsafeSerializedText(value, isUnsafe, depth = 0) {
   if (/^[{["]/u.test(value.trimStart())) {
     try {
       JSON.parse(value);
@@ -67,7 +67,7 @@ function hasCredentialLikeText(value, depth = 0) {
       // Decode only valid serialized text, never backslash escapes in arbitrary source.
       value = value.replace(/"(?:\\.|[^"\\])*"/gu, (text) => {
         const decoded = JSON.parse(text);
-        nestedCredential ||= hasCredentialLikeText(decoded, depth + 1);
+        nestedCredential ||= hasUnsafeSerializedText(decoded, isUnsafe, depth + 1);
         return `"${decoded}"`;
       });
       if (nestedCredential) { return true; }
@@ -75,6 +75,14 @@ function hasCredentialLikeText(value, depth = 0) {
       if (!(error instanceof SyntaxError)) { throw error; }
     }
   }
+  return isUnsafe(value);
+}
+
+function hasCredentialLikeText(value) {
+  return hasUnsafeSerializedText(value, hasPlainCredentialLikeText);
+}
+
+function hasPlainCredentialLikeText(value) {
   if (secret.test(value) || authorizationHeaderSetter.test(value) ||
       /https?:\/\/[^/\s]+@/iu.test(value.replace(/[\t\r\n]/gu, ""))) { return true; }
   let sourceAssignments;

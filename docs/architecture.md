@@ -189,6 +189,10 @@ reads are not replayed. Image transport failures retain their HTTP status, and
 HTTP rejection takes precedence over an oversized error body so authentication
 failures do not remain cached. Non-authentication optional-read warnings retain
 their existing behavior.
+Security-specific signature/JWT checks use the same bounded valid-JSON decoder
+as runtime credential checks. Escaped signature keys and nested serialized
+values are classified before discovery output; arbitrary source escapes are
+not decoded, and exhaustion of the 16-level bound fails closed.
 Ordinary descriptions of key handling remain readable. Empty authorization
 function Jest mocks remain reviewable with LF or CRLF before the final object
 brace; argument-bearing mocks, chained mocks and actual header values remain
