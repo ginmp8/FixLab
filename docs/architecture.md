@@ -117,7 +117,9 @@ decodes entities before any whitespace collapsing, and checks both quote-aware
 tag joins and the fragments the existing display tag removal can expose. Every
 intermediate joined/decoded representation is checked, not just the fixed point.
 The display and classification paths share ignored-content and entity helpers;
-security discovery classifies the original value once rather than recursively
+ignored-element closing tags accept HTML whitespace and trailing attributes or
+slashes without treating similarly named custom elements as script/style blocks.
+Security discovery classifies the original value once rather than recursively
 rebuilding those representations for every candidate.
 Classification removes ASCII tab/CR/LF only in an additional URL-normalized
 representation. Valid serialized JSON keys and nested serialized text use
@@ -127,9 +129,17 @@ unchanged. Excessive serialized nesting is rejected or redacted, not exposed.
 Command logs validate individual JSON string tokens even when a pretty-printed
 record spans multiple captured lines. Escaped quotes stay within their complete
 redacted value, rather than exposing a suffix after a premature quote boundary.
-Each stream retains a dangling credential key until its following scalar value
-arrives, including across chunks and blank lines; oversized values are omitted
-and clear that pending state.
+Each stream retains a dangling credential key, assignment, argument or auth
+scheme until its following scalar value arrives, including across chunks and
+blank lines. The entire following value line is redacted rather than guessing a
+delimiter; oversized values are omitted and clear that pending state.
+Known ADO HTTP 401 failures invalidate the shared token even when optional
+comments or images return partial evidence with a warning. An operation stops
+subsequent image reads with that rejected token; already-issued parallel metadata
+reads are not replayed. Image transport failures retain their HTTP status, and
+HTTP rejection takes precedence over an oversized error body so authentication
+failures do not remain cached. Non-authentication optional-read warnings retain
+their existing behavior.
 Ordinary descriptions of key handling remain readable. Empty authorization
 function Jest mocks remain reviewable with LF or CRLF before the final object
 brace; argument-bearing mocks, chained mocks and actual header values remain

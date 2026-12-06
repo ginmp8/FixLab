@@ -490,7 +490,7 @@ function createCollector(path) {
   let capturedBytes = 0;
   let totalBytes = 0;
   let remainder = "";
-  let pendingCredentialPrefix = "";
+  let pendingCredentialValue = false;
   let oversizedLine = false;
   let oversizedLines = 0;
   let truncated = false;
@@ -510,18 +510,18 @@ function createCollector(path) {
 
   const sanitizeCollectedLine = (line, omitted) => {
     if (omitted) {
-      pendingCredentialPrefix = "";
+      pendingCredentialValue = false;
       return "[Oversized output line omitted by the capture limit]";
     }
-    if (pendingCredentialPrefix && line.trim()) {
-      const prefix = pendingCredentialPrefix;
-      pendingCredentialPrefix = "";
-      return sanitize(`${prefix}${line}`).slice(prefix.length);
+    if (pendingCredentialValue && line.trim()) {
+      pendingCredentialValue = false;
+      return "[REDACTED]";
     }
     const sanitized = sanitize(line);
-    const dangling = sanitized.match(/("(?:\\.|[^"\\])*")\s*:\s*$/u);
-    const key = dangling && credentialJsonKey(dangling[1]);
-    if (key) { pendingCredentialPrefix = `${key}:`; }
+    if (/(?:[=:]|--[a-z_-]+|\b(?:bearer|basic))\s*$/iu.test(sanitized)) {
+      const continuation = `${sanitized} 0`;
+      if (sanitize(continuation) !== continuation) { pendingCredentialValue = true; }
+    }
     return sanitized;
   };
 

@@ -774,6 +774,10 @@ test("security discovery omits credential-bearing ticket fields, comments and at
       "https://reviewer:synthetic-private-value&Tab;&commat;example.invalid",
       "https://reviewer:synthetic-private-value<script>var x = 1;</script>@example.invalid",
       "https://reviewer:synthetic-private-value<style>color: red;</style>@example.invalid",
+      "https://reviewer:synthetic-private-value<script>var x = 1;</script >@example.invalid",
+      "https://reviewer:synthetic-private-value<style>color: red;</style >@example.invalid",
+      "https://reviewer:synthetic-private-value<script>var x = 1;</script data-note='closing'>@example.invalid",
+      "https://reviewer:synthetic-private-value<style>color: red;</style/>@example.invalid",
       "https://reviewer:synthetic-private-value&#9;&#9;&#64;example.invalid",
       `<span data-label="><span>https://reviewer:synthetic-private-value<span class='text'>@</span>example.invalid">label</span>`,
       "https://reviewer:synthetic-private-value&#13;&#10;&#64;example.invalid",
@@ -3441,10 +3445,12 @@ test("ADO token acquisition bounds timeout retries and never exposes CLI credent
   }
 });
 
-test("ADO 401 invalidates the shared token without replaying loader or client requests", async () => {
-  for (const source of ["loader", "client"]) {
+test("ADO 401 invalidates the shared token without replaying loader or client requests", async t => {
+  for (const source of ["loader", "client", "comments", "image", "oversized"]) {
     let tokens = 0;
     let requests = 0;
+    let images = 0;
+    let requestMock;
     const tokenProvider = createAzureDevOpsTokenProvider({
       run() {
         tokens += 1;
@@ -3455,21 +3461,63 @@ test("ADO 401 invalidates the shared token without replaying loader or client re
     });
     tokenProvider();
     const profile = { azureDevOps: { organization: "example-org", project: "Example Project" } };
-    const options = { tokenProvider, requestJson: async () => {
+    const item = { id: 42, fields: { "System.Title": "Accessible bug" },
+      relations: [1, 2].map(id => ({ rel: "AttachedFile",
+        url: `https://dev.azure.com/example-org/Example%20Project/_apis/wit/attachments/${id}`,
+        attributes: { name: `evidence-${id}.png` } })) };
+    const options = { tokenProvider,
+      ...(source === "comments" ? { requestBuffer: async () => {
+        images += 1; return { buffer: png, contentType: "image/png" };
+      } } : {}),
+      requestJson: source === "oversized" ? undefined : async url => {
       requests += 1;
+      if (source === "image") { return url.includes("/comments?") ? { comments: [] } : item; }
+      if (source === "comments" && !url.includes("/comments?")) { return item; }
       throw Object.assign(new Error("Denied private-test-token"), { httpStatus: 401 });
     } };
-    const run = source === "loader"
-      ? () => createAzureDevOpsLoader(options)({ workItem: "42", profile, includeImages: false })
+    if (source === "image" || source === "oversized") {
+      requestMock = t.mock.method(https, "request", (_url, configuration, callback) => {
+        if (source === "image") { images += 1; } else { requests += 1; }
+        assert.equal(configuration.headers.Authorization, "Bearer private-test-token");
+        const request = new EventEmitter();
+        request.setTimeout = () => {};
+        request.end = () => {
+          const response = new EventEmitter();
+          response.statusCode = 401;
+          callback(response);
+          response.emit("data", source === "oversized"
+            ? Buffer.alloc(2 * 1024 * 1024 + 1, "x") : Buffer.from("private-test-token"));
+          response.emit("end");
+        };
+        return request;
+      });
+      syncBuiltinESMExports();
+    }
+    const run = source !== "client"
+      ? () => createAzureDevOpsLoader(options)({ workItem: "42", profile,
+        includeImages: source === "comments" || source === "image" })
       : () => createAzureDevOpsTicketClient({ ...options, profile }).findTagged("FixLab", ["Example Project\\Application"]);
-    await assert.rejects(run, error => {
-      assert.equal(error.httpStatus, 401);
-      assert.doesNotMatch(error.message, /private-test-token/u);
-      return true;
-    });
-    assert.equal(requests, source === "loader" ? 2 : 1);
-    tokenProvider();
-    assert.equal(tokens, 2);
+    try {
+      if (source === "comments" || source === "image") {
+        const result = await run();
+        assert.match(result.imagesWarning, /authentication.*rejected/iu);
+        if (source === "comments") { assert.match(result.commentsWarning, /authentication.*rejected/iu); }
+        assert.equal(images, source === "image" ? 1 : 0, "Do not send a known rejected token to another image.");
+        assert.doesNotMatch(JSON.stringify(result), /private-test-token/u);
+      } else {
+        await assert.rejects(run, error => {
+          assert.equal(error.httpStatus, 401);
+          assert.doesNotMatch(error.message, /private-test-token/u);
+          return true;
+        });
+      }
+      assert.equal(requests, source === "client" ? 1 : 2);
+      tokenProvider();
+      assert.equal(tokens, 2);
+    } finally {
+      requestMock?.mock.restore();
+      syncBuiltinESMExports();
+    }
   }
 });
 
@@ -3689,6 +3737,10 @@ test("ADO automation client confines reads and feedback to the configured projec
     "https://reviewer:synthetic-private-value&Tab;&commat;example.invalid",
     "https://reviewer:synthetic-private-value<script>var x = 1;</script>@example.invalid",
     "https://reviewer:synthetic-private-value<style>color: red;</style>@example.invalid",
+    "https://reviewer:synthetic-private-value<script>var x = 1;</script >@example.invalid",
+    "https://reviewer:synthetic-private-value<style>color: red;</style >@example.invalid",
+    "https://reviewer:synthetic-private-value<script>var x = 1;</script data-note='closing'>@example.invalid",
+    "https://reviewer:synthetic-private-value<style>color: red;</style/>@example.invalid",
     "https://reviewer:synthetic-private-value&#9;&#9;&#64;example.invalid",
     `<span data-label="><span>https://reviewer:synthetic-private-value<span class='text'>@</span>example.invalid">label</span>`,
     "https://reviewer:synthetic-private-value&#13;&#10;&#64;example.invalid",
@@ -3799,6 +3851,7 @@ test("sanitizes Azure DevOps HTML into readable text", () => {
   );
 
   assert.equal(result, "First & second\n- Step 1");
+  assert.equal(sanitizeAzureDevOpsHtml("<script-data>Visible</script-data>"), "Visible");
 });
 
 test("Azure DevOps loader returns safe fields without exposing tokens", async () => {

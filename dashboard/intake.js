@@ -333,8 +333,8 @@ export function parseAzureDevOpsWorkItem(value, profile = {}) {
 
 function stripIgnoredHtmlElements(value, replacement) {
   return value
-    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, replacement)
-    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, replacement);
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script(?=[\s/>])[^>]*>/gi, replacement)
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style(?=[\s/>])[^>]*>/gi, replacement);
 }
 
 function decodeAzureDevOpsHtmlEntities(value) {
@@ -469,10 +469,14 @@ export function createAzureDevOpsTokenProvider({ run = spawnSync, now = Date.now
 
 export const azureDevOpsToken = createAzureDevOpsTokenProvider();
 
+function invalidateRejectedAzureDevOpsToken(error, tokenProvider) {
+  if (error?.httpStatus !== 401) { return false; }
+  if (typeof tokenProvider.invalidate === "function") { tokenProvider.invalidate(); }
+  return true;
+}
+
 function azureDevOpsFailure(error, token, tokenProvider) {
-  if (error?.httpStatus === 401 && typeof tokenProvider.invalidate === "function") {
-    tokenProvider.invalidate();
-  }
+  invalidateRejectedAzureDevOpsToken(error, tokenProvider);
   const message = String(error?.message ?? error);
   return Object.assign(new Error((token ? message.split(token).join("[REDACTED]") : message)
     .replace(/Bearer\s+\S+/gi, "Bearer [REDACTED]")), {
@@ -511,11 +515,6 @@ export function azureDevOpsRequestJson(url, token, { method = "GET", body, conte
           }
         });
         response.on("end", () => {
-          if (size > 2 * 1024 * 1024) {
-            reject(new Error("Azure DevOps response exceeded 2 MiB"));
-            return;
-          }
-          const text = Buffer.concat(chunks).toString("utf8");
           if (response.statusCode < 200 || response.statusCode >= 300) {
             reject(
               Object.assign(new Error(
@@ -524,6 +523,11 @@ export function azureDevOpsRequestJson(url, token, { method = "GET", body, conte
             );
             return;
           }
+          if (size > 2 * 1024 * 1024) {
+            reject(new Error("Azure DevOps response exceeded 2 MiB"));
+            return;
+          }
+          const text = Buffer.concat(chunks).toString("utf8");
           try {
             resolveRequest(JSON.parse(text));
           } catch {
@@ -563,9 +567,9 @@ function defaultRequestBuffer(url, token) {
         response.on("end", () => {
           if (response.statusCode < 200 || response.statusCode >= 300) {
             reject(
-              new Error(
+              Object.assign(new Error(
                 `Azure DevOps image returned HTTP ${response.statusCode}`
-              )
+              ), { httpStatus: response.statusCode })
             );
             return;
           }
@@ -689,7 +693,7 @@ export function createAzureDevOpsLoader({
   requestJson = azureDevOpsRequestJson,
   requestBuffer = defaultRequestBuffer
 } = {}) {
-  async function loadTarget(target, token) {
+  async function loadTarget(target, token, authentication) {
     const apiUrl =
       `https://dev.azure.com/${encodeURIComponent(target.organization)}/` +
       `${encodeURIComponent(target.project)}/_apis/wit/workitems/` +
@@ -702,11 +706,16 @@ export function createAzureDevOpsLoader({
       requestJson(apiUrl, token),
       requestJson(commentsUrl, token).then(
         (response) => ({ response, warning: "" }),
-        () => ({
-          response: { comments: [] },
-          warning:
-            "Azure DevOps comments could not be loaded. Verify comment access and retry if comments are required."
-        })
+        error => {
+          const rejected = invalidateRejectedAzureDevOpsToken(error, tokenProvider);
+          if (rejected) { authentication.rejected = true; }
+          return {
+            response: { comments: [] },
+            warning: rejected
+              ? "Azure DevOps comments authentication was rejected. Sign in before loading comments again."
+              : "Azure DevOps comments could not be loaded. Verify comment access and retry if comments are required."
+          };
+        }
       )
     ]);
     const commentResponse = commentResult.response;
@@ -756,13 +765,18 @@ export function createAzureDevOpsLoader({
     };
   }
 
-  async function loadImages(items, token) {
+  async function loadImages(items, token, authentication) {
     let totalBytes = 0;
     let count = 0;
     for (const item of items) {
       item.screenshots = [];
       item.imagesWarning = "";
       for (const candidate of item.imageCandidates) {
+        if (authentication.rejected) {
+          item.imagesWarning =
+            "Azure DevOps images were not loaded because authentication was rejected. Sign in before loading images again.";
+          break;
+        }
         if (count >= MAX_SCREENSHOTS) {
           item.imagesWarning =
             "Additional Azure DevOps images were omitted by the five-image limit.";
@@ -800,9 +814,12 @@ export function createAzureDevOpsLoader({
           });
           totalBytes += downloaded.buffer.length;
           count += 1;
-        } catch {
-          item.imagesWarning =
-            "One or more Azure DevOps images could not be loaded.";
+        } catch (error) {
+          const rejected = invalidateRejectedAzureDevOpsToken(error, tokenProvider);
+          if (rejected) { authentication.rejected = true; }
+          item.imagesWarning = rejected
+            ? "Azure DevOps images authentication was rejected. Sign in before loading images again."
+            : "One or more Azure DevOps images could not be loaded.";
         }
       }
       delete item.imageCandidates;
@@ -811,13 +828,14 @@ export function createAzureDevOpsLoader({
 
   async function withToken(targets, includeImages = true) {
     let token;
+    const authentication = { rejected: false };
     try {
       token = await tokenProvider();
       const items = await Promise.all(
-        targets.map((target) => loadTarget(target, token))
+        targets.map((target) => loadTarget(target, token, authentication))
       );
       if (includeImages) {
-        await loadImages(items, token);
+        await loadImages(items, token, authentication);
       } else {
         for (const item of items) {
           delete item.imageCandidates;
