@@ -624,7 +624,7 @@ function publicHistory(jobs) {
 }
 
 function safePersistedSummary(value) {
-  return safeSummary(value).replace(/https?:\/\/\S+/giu, "[omitted URL]");
+  return safeSummary(sanitizeCommandOutput(value ?? "")).replace(/https?:\/\/\S+/giu, "[omitted URL]");
 }
 
 export function normalizeEngineeringSummary(value) {
@@ -775,6 +775,35 @@ function dashboardSnapshot(job) {
 
 function reviewedJobProfile(job, repository) {
   const profile = loadRepositoryProfile(repository);
+  if ((job.testEvidence.unitTestsOnly === true) !==
+      (profile.validation?.liveTestsRequired === false)) {
+    throw new Error("The repository live-test policy changed; start a newly reviewed job.");
+  }
+  const currentDevReads = configuredTestSynthesis(profile, "", undefined, job.targetEnvironment).devReadOnly === true;
+  if (currentDevReads !== (job.testEvidence.devReadOnly === true)) {
+    throw new Error("The DEV portal read policy changed; start a newly reviewed job.");
+  }
+  const currentPpeReads = configuredTestSynthesis(profile, "", undefined, job.targetEnvironment).ppeReadOnly === true;
+  if (currentPpeReads !== (job.testEvidence.ppeReadOnly === true)) {
+    throw new Error("The PPE portal read policy changed; start a newly reviewed job.");
+  }
+  if (profile.browserAutomation?.apiAuthentication?.productionDatabaseReadOnly &&
+      profile.browserAutomation.mode !== "api") {
+    throw new Error("Production database approval permits dedicated API proof only in a portal workspace; run jobs from an API-only profile.");
+  }
+  if (job.testEvidence.productionDatabaseReadOnly ||
+      (profile.browserAutomation?.mode === "api" &&
+        profile.browserAutomation.apiAuthentication?.productionDatabaseReadOnly)) {
+    const currentEvidence = configuredTestSynthesis(profile, job.testEvidence.selectedMutationMode ?? "", undefined, job.targetEnvironment);
+    if ((currentEvidence.productionDatabaseReadOnly === true) !== (job.testEvidence.productionDatabaseReadOnly === true) ||
+        (job.targetEnvironment && job.targetEnvironment !== "local") ||
+        job.testEvidence.source !== "production-read-only" || job.testEvidence.mutationMode !== "none") {
+      throw new Error("Production database approval or evidence changed; start a newly reviewed local read-only job.");
+    }
+    if (!validateLiveTestProfile(profile, repository).ok) {
+      throw new Error("Production database safety configuration changed; correct the profile and start a newly reviewed local read-only job.");
+    }
+  }
   if (job.validationProfileRevision !== undefined &&
       job.validationProfileRevision !== hash(JSON.stringify(profile))) {
     throw new Error("The repository profile changed since job admission; start a newly reviewed job.");
@@ -4361,35 +4390,6 @@ export function createDashboardServer({
     if (job.mode !== "playwright-only" && (analysisSources.length || issueConfiguration.traces.length)) {
       prompt += `\n\n${SOURCE_GUIDED_ANALYSIS}`;
     }
-    if ((job.testEvidence.unitTestsOnly === true) !==
-        (currentProfile.validation?.liveTestsRequired === false)) {
-      throw new Error("The repository live-test policy changed; start a newly reviewed job.");
-    }
-    const currentDevReads = configuredTestSynthesis(currentProfile, "", undefined, job.targetEnvironment).devReadOnly === true;
-    if (currentDevReads !== (job.testEvidence.devReadOnly === true)) {
-      throw new Error("The DEV portal read policy changed; start a newly reviewed job.");
-    }
-    const currentPpeReads = configuredTestSynthesis(currentProfile, "", undefined, job.targetEnvironment).ppeReadOnly === true;
-    if (currentPpeReads !== (job.testEvidence.ppeReadOnly === true)) {
-      throw new Error("The PPE portal read policy changed; start a newly reviewed job.");
-    }
-    if (currentProfile.browserAutomation?.apiAuthentication?.productionDatabaseReadOnly &&
-        currentProfile.browserAutomation.mode !== "api") {
-      throw new Error("Production database approval permits dedicated API proof only in a portal workspace; run jobs from an API-only profile.");
-    }
-    if (job.testEvidence.productionDatabaseReadOnly ||
-        (currentProfile.browserAutomation?.mode === "api" &&
-          currentProfile.browserAutomation.apiAuthentication?.productionDatabaseReadOnly)) {
-      const currentEvidence = configuredTestSynthesis(currentProfile, job.testEvidence.selectedMutationMode ?? "", undefined, job.targetEnvironment);
-      if ((currentEvidence.productionDatabaseReadOnly === true) !== (job.testEvidence.productionDatabaseReadOnly === true) ||
-          (job.targetEnvironment && job.targetEnvironment !== "local") ||
-          job.testEvidence.source !== "production-read-only" || job.testEvidence.mutationMode !== "none") {
-        throw new Error("Production database approval or evidence changed; start a newly reviewed local read-only job.");
-      }
-      if (!validateLiveTestProfile(currentProfile, resolvedRepository).ok) {
-        throw new Error("Production database safety configuration changed; correct the profile and start a newly reviewed local read-only job.");
-      }
-    }
     if (job.testEvidence.productionDatabaseReadOnly &&
         !playwrightAuthenticationStatus(resolvedRepository, playwrightConnection, job).ready) {
       job.status = "blocked";
@@ -5019,9 +5019,13 @@ ${validation.gates.some(gate => gate.liveTestPhase) ? "- Staged DEV validation: 
         actions: ["retry", "skip"]
       };
     } else if (job?.canResume && ["blocked", "failed"].includes(job.status)) {
+      const blockers = Object.entries(job.stages)
+        .filter(([, stage]) => ["blocked", "failed"].includes(stage.status) && stage.message)
+        .map(([name, stage]) => `${name}: ${safePersistedSummary(stage.message)}`)
+        .join("; ");
       question = {
         kind: "recovery",
-        message: safePersistedSummary(job.error || "Choose how to continue this same job."),
+        message: safePersistedSummary(job.error || blockers || "Choose how to continue this same job."),
         actions: ["continue", "retry"]
       };
     }

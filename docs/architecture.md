@@ -80,6 +80,10 @@ require a newly reviewed job. Staged live validation never upgrades an inferred
 environment into explicit DEV consent. A business-write command must have a
 durable dashboard history destination and successfully record its attempt before
 dispatch. Missing history and persistence errors both block the command.
+Specific live/DEV/PPE/database policy changes retain their actionable diagnostics
+before the general revision check. Recovery questions use recorded blocked-stage
+reasons when no job error exists, rather than asking for an unexplained retry.
+This is reporting only: no request is approved and no executor is resumed.
 
 Linked PR metadata uses the shared command-output credential filter before
 entering prompts or history, including AccountKey and AccessKey assignments.

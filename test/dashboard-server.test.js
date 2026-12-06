@@ -2899,6 +2899,50 @@ test("POST checkbox write consent is origin-bound, job-scoped and never recovere
   }
 });
 
+test("recovery questions expose recorded stage blockers without granting execution or leaking values", async () => {
+  const repository = createGitRepository();
+  let launches = 0;
+  const executor = () => {
+    launches += 1;
+    return { completion: Promise.resolve({ code: 1 }), terminate() {} };
+  };
+  let running = await startDashboard(repository, executor, undefined, { runtime: "copilot" });
+  try {
+    const created = await jsonRequest(running.url, "/api/jobs", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ request: "Retain the stopped-job blocker.", mode: "validate-only" })
+    });
+    assert.equal(created.response.status, 202);
+    await running.dashboard.close();
+    const historyPath = join(dirname(createCacheContext(repository).cachePath), "dashboard-jobs.json");
+    const history = JSON.parse(readFileSync(historyPath, "utf8"));
+    const saved = history.jobs.find(job => job.id === created.body.job.id);
+    saved.status = "blocked";
+    saved.stages.review = { status: "blocked", message: "Fresh source-edit review is required before applying the proposal." };
+    saved.stages.fix = { status: "blocked", message: "AccountKey='synthetic-private-value'" };
+    for (const error of [null, "A specific stopped-job error."]) {
+      saved.error = error;
+      writeFileSync(historyPath, JSON.stringify(history));
+      running = await startDashboard(repository, executor, undefined, { runtime: "copilot" });
+      const conversation = (await jsonRequest(running.url, "/api/conversation")).body;
+      assert.equal(conversation.question.kind, "recovery");
+      if (error) { assert.equal(conversation.question.message, error); }
+      else {
+        assert.match(conversation.question.message, /review: Fresh source-edit review is required/u);
+        assert.doesNotMatch(conversation.question.message, /Choose how to continue/u);
+      }
+      assert.doesNotMatch(JSON.stringify(conversation), /synthetic-private-value/u);
+      assert.equal(conversation.job.permissionRequest, null);
+      assert.deepEqual(conversation.job.runtimeDirectoryGrants, []);
+      assert.equal(launches, 1, "Reading a blocker must not launch or resume an executor.");
+      await running.dashboard.close();
+    }
+  } finally {
+    await running.dashboard.close();
+    rmSync(repository, { recursive: true, force: true });
+  }
+});
+
 test("queued jobs retain their reviewed profile across phase changes and dashboard recovery", async () => {
   for (const initiallyStaged of [false, true]) {
     const repository = createGitRepository();
