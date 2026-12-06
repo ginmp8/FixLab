@@ -167,6 +167,9 @@ test("structured execution keeps compact diagnostics and redacted evidence", asy
             `console.log(${JSON.stringify("Authorization: Bearer synthetic password:\nheader-dangling-private")});`,
             `console.log(${JSON.stringify("Authorization: Bearer synthetic password\n:\nheader-key-private")});`,
             `console.log(${JSON.stringify(JSON.stringify('Bearer "start\nserialized-stream-private"').replace("\\n", "\n"))});`,
+            `console.log(${JSON.stringify('Recorded "change: {"Account\\u004bey":"quote-record-private"}')});`,
+            `console.log(${JSON.stringify('Recorded "unfinished\n{"Acc\\u0065ssKey":"quote-prefix-private"}')});`,
+            `console.log(${JSON.stringify('+ "Account\\u004bey"\n+ :\n+ diff-separator-private')});`,
             `console.log(${JSON.stringify(`https://reviewer:\n${"opaque\n".repeat(15)}stream-limit-private@example.invalid/path\nReadable after URL line limit.`)});`,
             `console.log(${JSON.stringify("Authorization: Bearer synthetic NormalLabel:\nReadable after non-secret header field.")});`,
             "console.log('Safe local http://localhost:3000');",
@@ -246,6 +249,8 @@ test("structured execution keeps compact diagnostics and redacted evidence", asy
     );
     assert.match(stdoutEvidence, /token=\[REDACTED\]/);
     assert.doesNotMatch(stdoutEvidence, /header-key-private|serialized-stream-private/u);
+    assert.doesNotMatch(stdoutEvidence, /quote-record-private|quote-prefix-private/u);
+    assert.doesNotMatch(stdoutEvidence, /diff-separator-private/u);
     assert.doesNotMatch(stdoutEvidence, /stream-limit-private/u);
     assert.match(stdoutEvidence, /Readable after URL line limit\./u);
     assert.match(stdoutEvidence, /Authorization: \[REDACTED\]/);

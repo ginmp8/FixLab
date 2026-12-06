@@ -795,6 +795,7 @@ test("security discovery omits credential-bearing ticket fields, comments and at
       'Scanner "record: {"SharedAccessSign\\u0061ture":"synthetic-private-value"}',
       'Scanner "unfinished\n{"s\\u0069g":"synthetic-private-value"}',
       `Scanner "unfinished\n${'\\"'.repeat(32)}{"s\\u0069g":"synthetic-private-value"}`,
+      '+ "s\\u0069g"\n+ : "synthetic-private-value"',
       'SharedAccess<span class="text">Signature</span>=synthetic-private-value',
       `https://reviewer:synthetic-private-value${"x".repeat(5000)}<span>@</span>example.invalid`,
       "Access<span>Key</span>=&quot;synthetic-private-value&quot;",
@@ -3292,6 +3293,7 @@ test("ticket output is redacted before forwarding, including split credentials a
           options.onOutput("stdout", 'Basic "start\nticket-standalone-private"\n');
           options.onOutput("stdout", `password="https://reviewer:\n${"opaque\n".repeat(20)}some/path\nticket-overflow-private\nend"\n`);
           options.onOutput("stdout", "Authorization: Bearer synthetic password:\nticket-header-dangling-private\n");
+          options.onOutput("stdout", '+ "Account\\u004bey"\n+ :\n+ ticket-diff-private\n');
           options.onOutput("stdout", "Authorization: Bearer synthetic password\n:\nticket-header-key-private\n");
           options.onOutput("stdout", `${JSON.stringify('Bearer "start\nticket-serialized-stream-private"').replace("\\n", "\n")}\n`);
           options.onOutput("stderr", "word=stderr-private");

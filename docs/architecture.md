@@ -199,6 +199,11 @@ Ambiguous quote boundaries are reconsidered as token starts, and invalid tokens
 do not consume later valid keys. Decoded key/separator and header-setter syntax
 is classified independently. Quote scanning exceeding 16 input lengths is
 omitted rather than allowing malformed output to cause unbounded work.
+Command key canonicalization uses that same resynchronizing token scanner,
+including fail-closed continuation state when its parsing budget is exhausted.
+Classification removes single added/deleted-line diff markers so a key and
+separator on different patch lines remain connected. Output formatting is
+unchanged; omitted command chunks strip a marker only at the physical line start.
 Ordinary descriptions of key handling remain readable. Empty authorization
 function Jest mocks remain reviewable with LF or CRLF before the final object
 brace; argument-bearing mocks, chained mocks and actual header values remain

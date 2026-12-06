@@ -1,4 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
+import { validJsonStringTokens } from "../dashboard/runtime-requests.js";
 import { spawnWindowsExecutor, quoteWindowsArgument } from "../dashboard/windows-executor.js";
 import { createHash, randomUUID } from "node:crypto";
 import {
@@ -45,6 +46,8 @@ function credentialJsonKey(token) {
 
 function sanitizeText(text, depth = 0) {
   if (depth >= 16) { return "[REDACTED]"; }
+  text = canonicalCredentialKeys(text);
+  if (text === null) { return "[Unreviewable encoded credential keys omitted]"; }
   text = text.replace(/"(?:\\.|[^"\\])*"/gu, (token, offset) => {
     let decoded;
     try {
@@ -103,12 +106,25 @@ function continueCredentialStructure(value, state = null, onComplete = () => {},
 }
 
 function canonicalCredentialKeys(line) {
-  return line.replace(/"(?:\\.|[^"\\])*"/gu, (token, offset) =>
-    /^\s*:/u.test(line.slice(offset + token.length)) ? credentialJsonKey(token) ?? token : token);
+  const parts = [];
+  let copiedThrough = 0;
+  for (const candidate of validJsonStringTokens(line)) {
+    if (candidate.limit) { return null; }
+    if (candidate.index < copiedThrough || !/^\s*:/u.test(line.slice(candidate.end))) { continue; }
+    const key = credentialJsonKey(candidate.text);
+    if (!key) { continue; }
+    parts.push(line.slice(copiedThrough, candidate.index), key);
+    copiedThrough = candidate.end;
+  }
+  parts.push(line.slice(copiedThrough));
+  return parts.join("");
 }
 
 function startingCredentialStructure(line, newline = true) {
   const canonical = canonicalCredentialKeys(line);
+  if (canonical === null) {
+    return { state: { closers: [], quote: "", escaped: false, omitted: true } };
+  }
   let completedStructure = false;
   for (const pattern of [SECRET_PATTERN, SECRET_ARGUMENT_PATTERN, AUTH_SCHEME_PREFIX_PATTERN]) {
     for (const match of canonical.matchAll(pattern)) {
@@ -212,7 +228,7 @@ export function createCommandOutputRedactor(onLine) {
     if (!line.trim()) { return { sanitized, structure: null }; }
     pendingCredentialKey = false;
     pendingCredentialValue = /\b(?:bearer|basic)\s*$/iu.test(line);
-    const canonical = canonicalCredentialKeys(line);
+    const canonical = canonicalCredentialKeys(line) ?? line;
     for (const match of canonical.matchAll(SECRET_PREFIX_PATTERN)) {
       if (match.index + match[0].length === canonical.length) { pendingCredentialValue = true; }
     }
@@ -243,6 +259,7 @@ export function createCommandOutputRedactor(onLine) {
   };
 
   const emit = (line, newline = true, displayed = line, omitted = false) => {
+    if (!omittingFragment || !observedOmittedLine) { line = line.replace(/^[+-](?![+-])/u, ""); }
     const redact = (unreviewable = false) => publish(omitted ? displayed
       : unreviewable || credentialStructure?.omitted || credentialStructure?.unreviewable
         ? "[Unreviewable credential value omitted]" : "[REDACTED]", newline);

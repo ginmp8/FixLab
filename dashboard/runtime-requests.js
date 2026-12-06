@@ -58,19 +58,15 @@ export const AUTOMATIC_PERMISSION_RECOVERY_GUIDANCE =
   "FixLab rejected an unreviewable operation and requested one safe recovery for this executor. " +
   SAFE_RECOVERY_GUIDANCE;
 
-export function hasUnsafeSerializedText(value, isUnsafe, depth = 0) {
+export function* validJsonStringTokens(value) {
   const token = /"(?:\\.|[^"\\])*"/uy;
-  const separator = /\s*(?:\]\s*)?[:=]/uy;
-  const comma = /\s*,/uy;
-  const canonical = [];
-  let copiedThrough = 0;
   let scanned = 0;
   let cursor = 0;
   while ((cursor = value.indexOf('"', cursor)) >= 0) {
     token.lastIndex = cursor;
     const text = token.exec(value)?.[0];
     scanned += text?.length ?? value.length - cursor;
-    if (scanned > 16 * value.length) { return true; }
+    if (scanned > 16 * value.length) { yield { limit: true }; return; }
     if (!text) { cursor++; continue; }
     let decoded;
     try {
@@ -80,8 +76,23 @@ export function hasUnsafeSerializedText(value, isUnsafe, depth = 0) {
       cursor++;
       continue;
     }
-    if (depth >= 16 || hasUnsafeSerializedText(decoded, isUnsafe, depth + 1)) { return true; }
     const end = cursor + text.length;
+    yield { index: cursor, end, text, decoded };
+    // The closing quote may also open a real key after an ambiguous prose/diff quote.
+    cursor = end - 1;
+  }
+}
+
+export function hasUnsafeSerializedText(value, isUnsafe, depth = 0) {
+  value = value.replace(/^[+-](?![+-])/gmu, "");
+  const separator = /\s*(?:\]\s*)?[:=]/uy;
+  const comma = /\s*,/uy;
+  const canonical = [];
+  let copiedThrough = 0;
+  for (const candidate of validJsonStringTokens(value)) {
+    if (candidate.limit) { return true; }
+    const { index: cursor, end, decoded } = candidate;
+    if (depth >= 16 || hasUnsafeSerializedText(decoded, isUnsafe, depth + 1)) { return true; }
     separator.lastIndex = end;
     const suffix = separator.exec(value)?.[0];
     if (suffix && isUnsafe(`${JSON.stringify(decoded)}${suffix}`)) { return true; }
@@ -93,8 +104,6 @@ export function hasUnsafeSerializedText(value, isUnsafe, depth = 0) {
       canonical.push(value.slice(copiedThrough, cursor), `"${decoded}"`);
       copiedThrough = end;
     }
-    // The closing quote may also open a real key after an ambiguous prose/diff quote.
-    cursor = end - 1;
   }
   canonical.push(value.slice(copiedThrough));
   return isUnsafe(canonical.join(""));
