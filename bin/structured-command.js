@@ -115,6 +115,24 @@ function startingCredentialStructure(line, newline = true) {
   return completedStructure ? { state: null } : null;
 }
 
+function unclosedOmittedStructure(line, newline) {
+  let remaining = line;
+  while (remaining) {
+    const start = remaining.search(/[{["']/u);
+    if (start < 0) { return null; }
+    const value = remaining.slice(start);
+    let tail = "";
+    const state = continueCredentialStructure(value, null, rest => { tail = rest; }, newline);
+    if (state) {
+      state.unreviewable = true;
+      state.possibleKey = /^["']/u.test(value);
+      return state;
+    }
+    remaining = tail;
+  }
+  return null;
+}
+
 function createUrlContinuationTracker() {
   let suffix = "";
   let authority = false;
@@ -159,6 +177,8 @@ export function createCommandOutputRedactor(onLine) {
   if (typeof onLine !== "function") { throw new TypeError("Command output redaction requires a line callback."); }
   let omittingFragment = false;
   let observedOmittedLine = false;
+  let omittedPrefix = "";
+  let omittedTail = null;
   const publish = (line, newline) => { if (!omittingFragment) { onLine(line, newline); } };
   let pendingCredentialValue = false;
   let pendingCredentialKey = false;
@@ -186,7 +206,11 @@ export function createCommandOutputRedactor(onLine) {
         : /^[a-z_$][a-z0-9_$ \t-]*$/iu.test(token) ? credentialJsonKey(JSON.stringify(token)) : null;
       if (key) { pendingCredentialKey = true; }
     }
-    const structure = startingCredentialStructure(line, newline);
+    let structure = startingCredentialStructure(line, newline);
+    if (omittingFragment && !structure?.state) {
+      const state = unclosedOmittedStructure(line, newline);
+      if (state) { structure = { state }; }
+    }
     credentialStructure = structure?.state ?? null;
     if (credentialStructure) { pendingCredentialKey = false; pendingCredentialValue = false; }
     if (/-----BEGIN [A-Z ]*PRIVATE KEY-----/u.test(line)) {
@@ -195,30 +219,58 @@ export function createCommandOutputRedactor(onLine) {
     return { sanitized, structure };
   };
 
-  const emit = (line, newline = true) => {
+  const emit = (line, newline = true, displayed = line, omitted = false) => {
+    const redact = (unreviewable = false) => publish(omitted ? displayed
+      : unreviewable || credentialStructure?.omitted || credentialStructure?.unreviewable
+        ? "[Unreviewable credential value omitted]" : "[REDACTED]", newline);
     if (credentialStructure) {
+      const unreviewable = credentialStructure.unreviewable;
+      const possibleKey = credentialStructure.possibleKey;
       let remaining = "";
-      credentialStructure = continueCredentialStructure(line, credentialStructure, tail => { remaining = tail; }, newline);
-      if (!credentialStructure) { retainFollowing(remaining, newline); }
-      publish(credentialStructure?.omitted ? "[Unreviewable credential value omitted]" : "[REDACTED]", newline);
+      credentialStructure = continueCredentialStructure(line, credentialStructure, tail => {
+        remaining = tail;
+        if (omittingFragment) { omittedTail = tail.slice(-128); }
+      }, newline);
+      if (!credentialStructure) {
+        if (possibleKey && /^\s*:/u.test(remaining)) {
+          const value = remaining.trimStart().slice(1);
+          pendingCredentialKey = false;
+          pendingCredentialValue = !value.trim() || /^(?:bearer|basic)\s*$/iu.test(value.trim());
+          let tail = value;
+          credentialStructure = continueCredentialStructure(value, null, rest => {
+            tail = rest;
+            if (omittingFragment) { omittedTail = rest.slice(-128); }
+          }, newline);
+          if (!credentialStructure && value.trim()) { retainFollowing(tail, newline); }
+        } else {
+          if (possibleKey) { pendingCredentialKey = true; }
+          retainFollowing(remaining, newline);
+        }
+      }
+      if (/-----END [A-Z ]*PRIVATE KEY-----/u.test(line)) { privateKey = false; }
+      redact(unreviewable);
       return;
     }
     if (/-----BEGIN [A-Z ]*PRIVATE KEY-----/u.test(line)) {
       privateKey = true;
       pendingCredentialKey = false;
       pendingCredentialValue = false;
+      credentialStructure = startingCredentialStructure(line, newline)?.state ?? null;
     }
     if (privateKey) {
-      publish("[REDACTED]", newline);
+      redact();
       if (/-----END [A-Z ]*PRIVATE KEY-----/u.test(line)) { privateKey = false; }
       return;
     }
     if (pendingCredentialValue && line.trim()) {
       pendingCredentialValue = /^(?:bearer|basic)$/iu.test(line.trim());
       let remaining = line;
-      credentialStructure = continueCredentialStructure(line, null, tail => { remaining = tail; }, newline);
+      credentialStructure = continueCredentialStructure(line, null, tail => {
+        remaining = tail;
+        if (omittingFragment) { omittedTail = tail.slice(-128); }
+      }, newline);
       if (!credentialStructure) { retainFollowing(remaining, newline); }
-      publish("[REDACTED]", newline);
+      redact();
       return;
     }
     if (pendingCredentialKey && line.trim()) {
@@ -227,28 +279,37 @@ export function createCommandOutputRedactor(onLine) {
       if (/^[=:]/u.test(next)) {
         if (/^[=:]\s*$/u.test(next)) {
           pendingCredentialValue = true;
-          publish(sanitize(line), newline);
+          publish(omitted ? displayed : sanitize(displayed), newline);
         } else {
           pendingCredentialValue = /^[=:]\s*(?:bearer|basic)\s*$/iu.test(next);
           let remaining = next.slice(1);
-          credentialStructure = continueCredentialStructure(remaining, null, tail => { remaining = tail; }, newline);
+          credentialStructure = continueCredentialStructure(remaining, null, tail => {
+            remaining = tail;
+            if (omittingFragment) { omittedTail = tail.slice(-128); }
+          }, newline);
           if (!credentialStructure) { retainFollowing(remaining, newline); }
-          publish("[REDACTED]", newline);
+          redact();
         }
         return;
       }
     }
     const { sanitized, structure } = retainFollowing(line, newline);
-    publish(structure ? credentialStructure?.omitted
-      ? "[Unreviewable credential value omitted]" : "[REDACTED]" : sanitized, newline);
+    if (structure) { redact(); }
+    else { publish(omitted ? displayed : displayed === line ? sanitized : sanitize(displayed), newline); }
   };
 
   const observeOmittedFragment = (text, newline = false) => {
+    if (urlLines.length) { discardedUrl = true; flush(true); }
+    const input = credentialStructure || pendingCredentialKey || pendingCredentialValue
+      ? text : `${omittedPrefix}${text}`;
+    omittedTail = null;
     omittingFragment = true;
     try {
-      emit(text, newline);
+      emit(input, newline);
+      omittedPrefix = !credentialStructure && !pendingCredentialKey && !pendingCredentialValue
+        ? omittedTail ?? input.slice(-128) : "";
       observedOmittedLine = true;
-    } finally { omittingFragment = false; }
+    } finally { omittingFragment = false; omittedTail = null; }
   };
 
   const flush = omitted => {
@@ -256,10 +317,12 @@ export function createCommandOutputRedactor(onLine) {
     urlLines = [];
     urlCharacters = 0;
     if (omitted) {
-      for (const entry of lines) { emit("[Unreviewable credential URL omitted]", entry.newline); }
+      for (const entry of lines) {
+        emit(entry.line, entry.newline, "[Unreviewable credential URL omitted]", true);
+      }
     } else {
       const sanitized = redactSplitCredentialUrls(lines.map(entry => entry.line).join("\n")).split("\n");
-      for (const [index, line] of sanitized.entries()) { emit(line, lines[index].newline); }
+      for (const [index, line] of sanitized.entries()) { emit(lines[index].line, lines[index].newline, line); }
     }
   };
   return {
@@ -274,6 +337,7 @@ export function createCommandOutputRedactor(onLine) {
         discardedUrl ||= urlLines.length > 0 || urlContinuation;
         if (!observedOmittedLine) { observeOmittedFragment(line, newline); }
         observedOmittedLine = false;
+        omittedPrefix = "";
         flush(true);
         publish("[Oversized output line omitted by the capture limit]", newline);
         return;
@@ -281,7 +345,7 @@ export function createCommandOutputRedactor(onLine) {
       if (discardedUrl) {
         if (/^[/?#]/u.test(line.trimStart())) { discardedUrl = false; }
         else {
-          emit("[Unreviewable credential URL omitted]", newline);
+          emit(line, newline, "[Unreviewable credential URL omitted]", true);
           if (/[/?#@]/u.test(line)) { discardedUrl = false; }
           return;
         }
@@ -290,7 +354,7 @@ export function createCommandOutputRedactor(onLine) {
       if (urlLines.length || possibleUrl(candidate)) {
         if (urlLines.length >= 16 || urlCharacters + line.length > MAX_LINE_CHARACTERS) {
           flush(true);
-          emit("[Unreviewable credential URL omitted]", newline);
+          emit(line, newline, "[Unreviewable credential URL omitted]", true);
           discardedUrl = true;
           return;
         }

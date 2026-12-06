@@ -168,7 +168,14 @@ Oversized fragments advance the same bounded
 syntax state with output suppressed and without invented chunk-boundary newlines.
 The oversized line receives one explicit omission marker; a continuing value
 stays hidden until its real closing delimiter, and subsequent diagnostics remain
-readable. No discarded fragment contents are retained.
+readable. Whole discarded fragments are never retained; split-key recognition
+uses at most 128 characters of in-memory prefix context. Unclassified quoted
+keys/containers spanning discarded chunks are treated as opaque through their
+value closure. Completed values contribute only their remaining prefix context,
+not replayed quote contents.
+URL normalization and omission affect display only: syntax state advances over
+the original lines, including when URL buffering overflows or discards a
+continuation. Replacement markers never erase quote/key state.
 Known ADO HTTP 401 failures invalidate the shared token even when optional
 comments or images return partial evidence with a warning. An operation stops
 subsequent image reads with that rejected token; already-issued parallel metadata
