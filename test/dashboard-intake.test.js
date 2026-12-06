@@ -3658,12 +3658,16 @@ test("ADO automation client confines reads and feedback to the configured projec
   assert.equal(reviewed[0].title, "Existing scoped change");
   assert.match(reviewed[0].webUrl, /example-repo\/pullrequest\/17$/);
   for (const title of ['AccountKey="synthetic-private-value"', "AccessKey='synthetic-private-value'",
-    "Access<span>Key</span>=&quot;synthetic-private-value&quot;", "--access-key synthetic-private-value"]) {
+    "Access<span>Key</span>=&quot;synthetic-private-value&quot;", "--access-key synthetic-private-value",
+    `https://reviewer:synthetic-private-value${"x".repeat(220)}@example.invalid`,
+    `https://reviewer:synthetic-private-value${"x".repeat(220)}<span>@</span>example.invalid`]) {
     prTitle = title;
     const safe = await client.reviewPullRequests("example-repo", 42);
     assert.equal(safe[0].title, "[Sensitive detail omitted]");
     assert.doesNotMatch(JSON.stringify(safe), /synthetic-private-value/u);
   }
+  prTitle = "Safe linked change ".repeat(20);
+  assert.equal((await client.reviewPullRequests("example-repo", 42))[0].title, prTitle.slice(0, 200));
   prTitle = "Existing scoped change";
   targetRefName = `refs/heads/release/ghp_${"a".repeat(20)}`;
   await assert.rejects(client.reviewPullRequests("example-repo", 42), /Linked PR metadata.*sensitive/u);

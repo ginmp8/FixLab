@@ -1006,7 +1006,8 @@ export function createAzureDevOpsTicketClient({
             pr.repository?.id?.toLowerCase() !== parts[1].toLowerCase()) {
           throw new Error("A linked PR could not be verified in the reviewed repository; inspect its work-item link.");
         }
-        const title = workItemText(pr.title ?? "", 200);
+        const rawTitle = pr.title ?? "";
+        const title = sanitizeAzureDevOpsHtml(rawTitle);
         const targetBranch = typeof pr.targetRefName === "string" && /^refs\/heads\/[A-Za-z0-9._/-]{1,200}$/u.test(pr.targetRefName)
           ? pr.targetRefName.slice("refs/heads/".length) : null;
         if (targetBranch !== null && !safeMetadataText(targetBranch, 200)) {
@@ -1014,7 +1015,8 @@ export function createAzureDevOpsTicketClient({
         }
         results.push({
           id, status: pr.status, isDraft: pr.isDraft === true,
-          title: safeMetadataText(title, 200) ? title : "[Sensitive detail omitted]",
+          title: safeMetadataText(rawTitle, 10000) && safeMetadataText(title, 10000)
+            ? title.slice(0, 200) : "[Sensitive detail omitted]",
           targetBranch,
           webUrl: `https://dev.azure.com/${encodeURIComponent(target.organization)}/${encodeURIComponent(target.project)}/_git/${encodeURIComponent(repository)}/pullrequest/${id}`
         });
