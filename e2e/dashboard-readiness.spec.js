@@ -2134,10 +2134,15 @@ test("configured clones show sign-in guidance instead of asking to add a reposit
     profile.browserAutomation.validationPhases = {
       syntheticScript: "test:synthetic", businessWriteScript: "test:business"
     };
+    profile.browserAutomation.dataSafety.devWrite = {
+      allowAll: true, origins: ["https://api.dev.example.test"],
+      scope: "api://fixture/write", sessionHelper: "session.mjs"
+    };
     profile.browserAutomation.authentication = {
       required: true, command: "node authenticate.js", statusPaths: [".auth/state.json"]
     };
     mkdirSync(join(directory, ".github", "fixlab"), { recursive: true });
+    writeFileSync(join(directory, "session.mjs"), "throw new Error('No authentication in this fixture');");
     writeFileSync(join(directory, ".github", "fixlab", "repository-profile.json"), JSON.stringify(profile));
     server = createDashboardServer({ repository: directory, packageRoot });
     const url = (await server.listen({ port: await availablePort() })).url;
@@ -2149,6 +2154,8 @@ test("configured clones show sign-in guidance instead of asking to add a reposit
     await expect(page.locator("#live-validation-plan")).toContainText(
       "npm run test:synthetic (in .) → npm run test:business (in .)");
     await page.locator("#target-environment").selectOption("dev");
+    await expect(page.locator("#dev-api-policy")).toContainText("DEV API access is configured");
+    await expect(page.locator("#dev-api-policy")).toContainText("normal application sign-in is still required");
     await expect(page.locator('[name="deferValidation"]')).not.toBeChecked();
     await page.locator('input[name="mode"][value="validate-only"]').check();
     await expect(page.locator("#start-button")).toBeDisabled();

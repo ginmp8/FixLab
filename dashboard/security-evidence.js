@@ -147,11 +147,10 @@ export async function securityEvidenceReadiness(repository, profile, { checkAcce
 function boundedText(value, maximum = 4000) {
   const raw = String(value ?? "");
   const candidates = metadataTextRepresentations(raw);
-  const text = candidates[1];
-  const clean = candidates.some(candidate => !safeMetadataText(candidate, candidate.length) ||
+  const clean = candidates === null || candidates.some(candidate => !safeMetadataText(candidate, candidate.length) ||
     /\b(?:AccountKey|AccessKey|SharedAccessSignature|sig)\s*["']?\s*[=:]/iu.test(candidate) ||
     /\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/u.test(candidate))
-    ? "[Sensitive detail omitted]" : text;
+    ? "[Sensitive detail omitted]" : candidates[1];
   return { text: clean.slice(0, maximum), truncated: clean.length > maximum };
 }
 

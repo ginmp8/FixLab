@@ -766,6 +766,8 @@ test("security discovery omits credential-bearing ticket fields, comments and at
       "https://synthetic-private-value@example.test/path",
       "https://reviewer:synthetic-private-value<span>@</span>example.invalid",
       'https://reviewer:synthetic-private-value<span class="text">@</span>example.invalid',
+      'https://reviewer:synthetic-private-value<<span>span class="text">@</span>example.invalid',
+      `https://reviewer:synthetic-private-value${"<".repeat(20)}span${">".repeat(20)}@example.invalid`,
       'https://reviewer:synthetic-private-value<span data-label=">">&#64;</span>example.invalid',
       "https://reviewer:synthetic-private-value&lt;span class=&quot;text&quot;&gt;&#64;&lt;/span&gt;example.invalid",
       'https&colon;&sol;&sol;reviewer&colon;synthetic-private-value<span class="text">&commat;</span>example.invalid',
@@ -3670,6 +3672,8 @@ test("ADO automation client confines reads and feedback to the configured projec
     `https://reviewer:synthetic-private-value${"x".repeat(220)}@example.invalid`,
     `https://reviewer:synthetic-private-value${"x".repeat(220)}<span>@</span>example.invalid`,
     'https://reviewer:synthetic-private-value<span class="text">@</span>example.invalid',
+    'https://reviewer:synthetic-private-value<<span>span class="text">@</span>example.invalid',
+    `https://reviewer:synthetic-private-value${"<".repeat(20)}span${">".repeat(20)}@example.invalid`,
     'https://reviewer:synthetic-private-value<span data-label=">">&#64;</span>example.invalid',
     "https://reviewer:synthetic-private-value&lt;span class=&quot;text&quot;&gt;&#64;&lt;/span&gt;example.invalid",
     'https&colon;&sol;&sol;reviewer&colon;synthetic-private-value<span class="text">&commat;</span>example.invalid']) {

@@ -9373,6 +9373,11 @@ test("draft code work permits missing live sign-in without deferring required lo
   profile.browserAutomation.validationPhases = {
     syntheticScript: "test:synthetic", businessWriteScript: "test:business"
   };
+  profile.browserAutomation.dataSafety.devWrite = {
+    allowAll: true, origins: ["https://api.dev.example.test"],
+    scope: "api://fixture/write", sessionHelper: "session.mjs"
+  };
+  writeFileSync(join(repository, "session.mjs"), "throw new Error('No authentication in this fixture');");
   profile.browserAutomation.authentication = { required: true, command: "npm run sso",
     statusPaths: ["missing-sign-in-state"] };
   const profilePath = join(repository, ".github", "fixlab", "repository-profile.json");
@@ -9381,6 +9386,10 @@ test("draft code work permits missing live sign-in without deferring required lo
   assert.deepEqual(inspectRepository(repository).environments, ["dev"]);
   assert.deepEqual(inspectRepository(repository).liveValidationPhases.map(gate => gate.id),
     ["live-synthetic", "live-business-write"]);
+  assert.equal(inspectRepository(repository).devApiConfigured, true);
+  assert.equal(inspectRepository(repository).devApiSetupError, null);
+  assert.equal(inspectRepository(repository).ppeWriteConfigured, false);
+  assert.deepEqual(inspectRepository(repository).postBaseEnvironments, []);
   let prompt;
   const { dashboard, url } = await startDashboard(repository, (input) => {
     prompt = input.prompt;

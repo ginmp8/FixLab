@@ -86,7 +86,8 @@ configured draft code work with pending live sign-in without selecting
 unverified/deferred local checks; ready publication and explicit live modes stay
 blocked until their prerequisites are met. Configuration-ready profiles retain
 their reviewed environment and staged phase plan while sign-in is pending,
-without inferring explicit DEV consent. A business-write command must have a
+as well as the inspected DEV/PPE/POST-base setup status and errors, without
+inferring explicit DEV consent or live proof. A business-write command must have a
 durable dashboard history destination and successfully record its attempt before
 dispatch. Missing history and persistence errors both block the command.
 Business runners receive a fresh gate-owned, job-bound guarded browser channel
@@ -108,7 +109,9 @@ Security-evidence ticket fields, comments and attachment names use the same
 raw-and-normalized checks before their bounded discovery output is returned.
 Classification also checks entity-decoded, tag-joined text without display
 whitespace, including attributed tags with quoted delimiters; ordinary display
-formatting is unchanged.
+formatting is unchanged. Tag joining reaches a bounded fixed point before and
+after decoding; malformed nesting exceeding that budget is omitted, not returned
+as a partially classified value.
 Ordinary descriptions of key handling remain readable. Empty authorization
 function Jest mocks remain reviewable with LF or CRLF before the final object
 brace; argument-bearing mocks, chained mocks and actual header values remain

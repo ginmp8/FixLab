@@ -1163,16 +1163,29 @@ export function inspectRepository(repository) {
       ? liveTestProfile
       : validateLiveTestConfiguration(profile, resolvedRepository);
     sharedWorktreeConfig(profile, resolvedRepository);
-    const validationPlan = configuration.ok ? {
-      environments: configuredValidationEnvironments(profile),
-      liveValidationPhases: stagedLiveValidationGates(profile).map(gate => ({
-        id: gate.id, command: `${gate.command} ${gate.args.join(" ")}`,
-        workingDirectory: gate.workingDirectory
-      }))
-    } : {};
+    let configurationMetadata = {};
+    if (configuration.ok) {
+      const ppeWrites = inspectPpeWriteConfiguration(resolvedRepository);
+      const postBases = inspectPostBaseConfiguration(resolvedRepository);
+      const devApi = inspectDevApiConfiguration(resolvedRepository);
+      configurationMetadata = {
+        unitTestsOnly: profile.validation?.liveTestsRequired === false,
+        ppeWriteConfigured: ppeWrites.configured,
+        ppeWriteSetupError: ppeWrites.error,
+        postBaseEnvironments: postBases.environments,
+        postBaseSetupErrors: postBases.errors,
+        devApiConfigured: devApi.configured,
+        devApiSetupError: devApi.error,
+        environments: configuredValidationEnvironments(profile),
+        liveValidationPhases: stagedLiveValidationGates(profile).map(gate => ({
+          id: gate.id, command: `${gate.command} ${gate.args.join(" ")}`,
+          workingDirectory: gate.workingDirectory
+        }))
+      };
+    }
     if (!liveTestProfile.ok) {
       return {
-        ...validationPlan,
+        ...configurationMetadata,
         repository: resolvedRepository,
         repositoryReady: true,
         profileReady: false,
@@ -1192,22 +1205,12 @@ export function inspectRepository(repository) {
         error: `live-test profile is incomplete: ${liveTestProfile.detail}`
       };
     }
-    const ppeWrites = inspectPpeWriteConfiguration(resolvedRepository);
-    const postBases = inspectPostBaseConfiguration(resolvedRepository);
-    const devApi = inspectDevApiConfiguration(resolvedRepository);
     return {
-      ...validationPlan,
+      ...configurationMetadata,
       repository: resolvedRepository,
       repositoryReady: true,
       profileReady: true,
       configurationReady: true,
-      unitTestsOnly: profile.validation?.liveTestsRequired === false,
-      ppeWriteConfigured: ppeWrites.configured,
-      ppeWriteSetupError: ppeWrites.error,
-      postBaseEnvironments: postBases.environments,
-      postBaseSetupErrors: postBases.errors,
-      devApiConfigured: devApi.configured,
-      devApiSetupError: devApi.error,
       playwrightMode: profile.browserAutomation?.mode ?? "browser",
       profilePath,
       profileName:

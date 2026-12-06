@@ -21,12 +21,24 @@ export const MAX_SCREENSHOT_BYTES = 2 * 1024 * 1024;
 export const MAX_SCREENSHOT_TOTAL_BYTES = 8 * 1024 * 1024;
 const metadataHtmlTags = /<(?:[^"'<>]|"[^"]*"|'[^']*')*>/gu;
 
+function stripMetadataHtmlTags(value) {
+  for (let pass = 0; pass < 16; pass++) {
+    const next = value.replace(metadataHtmlTags, "");
+    if (next === value) { return value; }
+    value = next;
+  }
+  return null;
+}
+
 export function metadataTextRepresentations(value) {
-  const joined = sanitizeAzureDevOpsHtml(value.replace(metadataHtmlTags, ""))
+  const stripped = stripMetadataHtmlTags(value);
+  if (stripped === null) { return null; }
+  const decoded = sanitizeAzureDevOpsHtml(stripped)
     .replace(/&colon;/giu, ":").replace(/&sol;/giu, "/")
     .replace(/&commat;/giu, "@").replace(/&equals;/giu, "=")
-    .replace(/&Tab;/giu, "\t").replace(/&NewLine;/giu, "\n")
-    .replace(metadataHtmlTags, "");
+    .replace(/&Tab;/giu, "\t").replace(/&NewLine;/giu, "\n");
+  const joined = stripMetadataHtmlTags(decoded);
+  if (joined === null) { return null; }
   return [
     value,
     sanitizeAzureDevOpsHtml(value),
@@ -35,7 +47,9 @@ export function metadataTextRepresentations(value) {
 }
 
 export function safeMetadataText(value, limit) {
-  return safeRuntimeText(value, limit) && metadataTextRepresentations(value).every(candidate =>
+  if (!safeRuntimeText(value, limit)) { return false; }
+  const candidates = metadataTextRepresentations(value);
+  return candidates !== null && candidates.every(candidate =>
     safeRuntimeText(candidate, limit) && sanitizeCommandOutput(candidate) === candidate &&
     !/https?:\/\/[^/\s"'<>]+@/iu.test(candidate));
 }
