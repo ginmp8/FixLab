@@ -67,6 +67,11 @@ no review is pending. Question answers grant no tool permissions and do not
 supersede denials; the existing identity-bound source-edit review flow, managed
 policy, authentication and business-write controls remain authoritative.
 Reporting-only correction remains tool-free and does not receive this guidance.
+MCP resume/restart operations and reviewed Continue/Retry replies use the same
+long-operation response budget as job creation, since workspace preparation can
+outlast a status read. Reads, comments and live answers retain the short response
+deadline. Executor idle limits and identity/approval checks are unchanged; a
+timed-out operation is never automatically replayed.
 
 The optional `fixlab watch` entry point polls explicitly tagged ADO work items
 assigned to the authenticated Azure DevOps user (`@Me`)

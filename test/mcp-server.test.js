@@ -8,6 +8,7 @@ import { createInterface } from "node:readline";
 import { createServer } from "node:http";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { dashboardControl, dashboardConversation } from "../mcp/dashboard-client.js";
 
 const server = fileURLToPath(new URL("../mcp/server.js", import.meta.url));
 
@@ -106,6 +107,61 @@ test("MCP server reports repository profile readiness", async () => {
     assert.deepEqual(result.applicationNames, ["frontend"]);
   } finally {
     await client.stop();
+    rmSync(repository, { recursive: true, force: true });
+  }
+});
+
+test("MCP recovery waits past the short response deadline without replaying accepted requests", async t => {
+  const repository = mkdtempSync(join(tmpdir(), "fixlab-mcp-recovery-"));
+  const state = { repository, controlProtocol: 1, instanceId: "instance-a",
+    job: { id: "job-a", status: "blocked" }, question: null, workspaceReview: null };
+  let onPost;
+  let postCount = 0;
+  const dashboard = createServer((request, response) => {
+    response.setHeader("Content-Type", "application/json");
+    if (request.method === "POST") {
+      postCount += 1;
+      onPost(response);
+    } else {
+      response.end(JSON.stringify(state));
+    }
+  });
+  dashboard.listen(0, "127.0.0.1");
+  await once(dashboard, "listening");
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const args = { repository, port: dashboard.address().port,
+    instanceId: state.instanceId, jobId: state.job.id, confirmed: true };
+  try {
+    for (const action of ["continue", "retry", "job-resume", "job-restart", "comment", "retry-expired"]) {
+      const arrived = new Promise(resolve => { onPost = resolve; });
+      postCount = 0;
+      let settled = false;
+      const pending = (action.startsWith("job-")
+        ? dashboardControl({ ...args, operation: action, parameters: {} })
+        : dashboardConversation({ ...args, action: action === "retry-expired" ? "retry" : action,
+          details: "Reviewed recovery answer." }, true))
+        .then(result => ({ result }), error => ({ error }))
+        .then(outcome => { settled = true; return outcome; });
+      const response = await arrived;
+      t.mock.timers.tick(action === "retry-expired" ? 7260001 : 10001);
+      await new Promise(resolve => setImmediate(resolve));
+      if (action === "comment" || action === "retry-expired") {
+        assert.equal(settled, true, `${action} must retain its bounded deadline`);
+        const outcome = await pending;
+        assert.match(outcome.error.message, /timed out/);
+      } else {
+        assert.equal(settled, false, `${action} must wait for accepted preparation`);
+        response.end(JSON.stringify(state));
+        const outcome = await pending;
+        assert.equal(outcome.error, undefined, outcome.error?.message);
+        assert.equal((outcome.result.state ?? outcome.result).job.id, state.job.id);
+      }
+      assert.equal(postCount, 1, `${action} must never replay the POST`);
+    }
+  } finally {
+    t.mock.timers.reset();
+    dashboard.closeAllConnections();
+    await new Promise(resolve => dashboard.close(resolve));
     rmSync(repository, { recursive: true, force: true });
   }
 });

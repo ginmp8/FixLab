@@ -3,6 +3,8 @@ import { realpathSync } from "node:fs";
 import { conversationOperations } from "../dashboard/conversation-operations.js";
 import { canonicalExecutionRepository } from "../dashboard/executor-lease.js";
 
+const operationTimeoutMs = 7260000;
+
 function dashboardRequest(port, path, body, { headers = {}, timeoutMs = 10000 } = {}) {
   return new Promise((resolve, reject) => {
     const content = body === undefined ? undefined : JSON.stringify(body);
@@ -98,7 +100,8 @@ export async function dashboardControl(args) {
       "x-fixlab-repository": encodeURIComponent(realpathSync(coordinator?.repository ?? current.repository)),
       "x-fixlab-confirmed": String(args.confirmed === true)
     },
-    timeoutMs: ["validation-run", "job-start", "frontend-start"].includes(args.operation) ? 7260000 : 10000
+    timeoutMs: ["validation-run", "job-start", "job-resume", "job-restart", "frontend-start"].includes(args.operation)
+      ? operationTimeoutMs : 10000
   });
   const state = await dashboardConversation(args);
   const assignedStart = args.operation === "job-start" && result.job?.id === state.job?.id &&
@@ -157,7 +160,8 @@ export async function dashboardConversation(args, reply = false) {
     confirmed: true, action: args.action, details: args.details,
     requestId: args.requestId,
     validationIntent: args.validationIntent, reviewedWorkspace: args.reviewedWorkspace
-  }), realpathSync(current.repository));
+  }, ["continue", "retry"].includes(args.action) ? { timeoutMs: operationTimeoutMs } : {}),
+  realpathSync(current.repository));
   if (result.instanceId !== args.instanceId || result.job?.id !== args.jobId) {
     throw new Error("Dashboard or job changed during the reply. Read status before continuing.");
   }
