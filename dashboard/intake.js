@@ -42,7 +42,8 @@ export function metadataTextRepresentations(value) {
   return [
     value,
     sanitizeAzureDevOpsHtml(value),
-    joined
+    joined,
+    joined.replace(/[\t\r\n]/gu, "")
   ];
 }
 

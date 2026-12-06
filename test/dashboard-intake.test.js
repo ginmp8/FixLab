@@ -771,6 +771,11 @@ test("security discovery omits credential-bearing ticket fields, comments and at
       'https://reviewer:synthetic-private-value<span data-label=">">&#64;</span>example.invalid',
       "https://reviewer:synthetic-private-value&lt;span class=&quot;text&quot;&gt;&#64;&lt;/span&gt;example.invalid",
       'https&colon;&sol;&sol;reviewer&colon;synthetic-private-value<span class="text">&commat;</span>example.invalid',
+      "https://reviewer:synthetic-private-value&Tab;&commat;example.invalid",
+      "https://reviewer:synthetic-private-value&#13;&#10;&#64;example.invalid",
+      '{"Account\\u004bey":"synthetic-private-value"}',
+      '{"Acc\\u0065ssKey":"synthetic-private-value"}',
+      JSON.stringify('{"Account\\u004bey":"synthetic-private-value"}'),
       'SharedAccess<span class="text">Signature</span>=synthetic-private-value',
       `https://reviewer:synthetic-private-value${"x".repeat(5000)}<span>@</span>example.invalid`,
       "Access<span>Key</span>=&quot;synthetic-private-value&quot;",
@@ -3676,7 +3681,12 @@ test("ADO automation client confines reads and feedback to the configured projec
     `https://reviewer:synthetic-private-value${"<".repeat(20)}span${">".repeat(20)}@example.invalid`,
     'https://reviewer:synthetic-private-value<span data-label=">">&#64;</span>example.invalid',
     "https://reviewer:synthetic-private-value&lt;span class=&quot;text&quot;&gt;&#64;&lt;/span&gt;example.invalid",
-    'https&colon;&sol;&sol;reviewer&colon;synthetic-private-value<span class="text">&commat;</span>example.invalid']) {
+    'https&colon;&sol;&sol;reviewer&colon;synthetic-private-value<span class="text">&commat;</span>example.invalid',
+    "https://reviewer:synthetic-private-value&Tab;&commat;example.invalid",
+    "https://reviewer:synthetic-private-value&#13;&#10;&#64;example.invalid",
+    '{"Account\\u004bey":"synthetic-private-value"}',
+    '{"Acc\\u0065ssKey":"synthetic-private-value"}',
+    JSON.stringify('{"Account\\u004bey":"synthetic-private-value"}')]) {
     prTitle = title;
     const safe = await client.reviewPullRequests("example-repo", 42);
     assert.equal(safe[0].title, "[Sensitive detail omitted]");

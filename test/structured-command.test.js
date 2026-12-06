@@ -132,6 +132,10 @@ test("structured execution keeps compact diagnostics and redacted evidence", asy
             "console.log('token=super-secret-value');",
             "console.log('Authorization: Bearer bearer-secret-value');",
             "console.log(JSON.stringify({token:'json-secret-value'}));",
+            `console.log(${JSON.stringify('{"Account\\u004bey":"encoded-account-private-value"}')});`,
+            `console.log(${JSON.stringify('{"Acc\\u0065ssKey":"encoded-access-private-value"}')});`,
+            `console.log(${JSON.stringify(JSON.stringify('{"Account\\u004bey":"encoded-nested-private-value"}'))});`,
+            `console.log(${JSON.stringify("https://reviewer:url-tab-private-value\t@example.invalid")});`,
             "console.log('# tests 116');",
             "console.log('# pass 114');",
             "console.log('# fail 1');",
@@ -198,11 +202,13 @@ test("structured execution keeps compact diagnostics and redacted evidence", asy
     );
     assert.doesNotMatch(
       stdoutEvidence,
-      /super-secret-value|bearer-secret-value|json-secret-value/
+      /super-secret-value|bearer-secret-value|json-secret-value|encoded-account-private-value|encoded-access-private-value|encoded-nested-private-value|url-tab-private-value/
     );
     assert.match(stdoutEvidence, /token=\[REDACTED\]/);
     assert.match(stdoutEvidence, /Authorization: \[REDACTED\]/);
     assert.match(stdoutEvidence, /"token":\[REDACTED\]/);
+    assert.match(stdoutEvidence, /"AccountKey":\[REDACTED\]/);
+    assert.match(stdoutEvidence, /"AccessKey":\[REDACTED\]/);
   } finally {
     rmSync(repository, { recursive: true, force: true });
   }

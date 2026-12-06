@@ -8,7 +8,7 @@ export function validateToolApprovalMode(value = "ask") {
   }
   return value;
 }
-const secret = /bearer\s|(?:password|passwd|secret|token|cookie|api[_-]?key)\s*["':=]|(?:gh[pousr]_|github_pat_|eyJ)[A-Za-z0-9_-]{16,}|https?:\/\/[^/\s]+@|[?&](?:sig|code|key|access_token|client_secret)=|-----BEGIN [A-Z ]*PRIVATE KEY-----/i;
+const secret = /bearer\s|(?:password|passwd|secret|token|cookie|api[_-]?key)\s*["':=]|(?:account[-_ \t]?key|access[-_ \t]?key)\s*["']?\s*[:=]|(?:gh[pousr]_|github_pat_|eyJ)[A-Za-z0-9_-]{16,}|https?:\/\/[^/\s]+@|[?&](?:sig|code|key|access_token|client_secret)=|-----BEGIN [A-Z ]*PRIVATE KEY-----/i;
 const credentialAssignment = /(?<![\w-])([\w-]+)(?:\s+header)?(?:(?:\\*["'])?\s*(?:\]\s*)?[:=]|\s+is\s+\S)/gi;
 const booleanSourceAssignment = /(?<=\bbool[ \t]+)[A-Za-z_]\w*[ \t]*=[ \t]*(?:true|false)[ \t]*;/g;
 const jestFunctionSourceAssignment = /(?<![\w-])[A-Za-z_]\w*Authorization\w*[ \t]*:[ \t]*jest\.fn\([ \t]*\)(?=[ \t\r\n]*[,}])/g;
@@ -58,17 +58,25 @@ export const AUTOMATIC_PERMISSION_RECOVERY_GUIDANCE =
   "FixLab rejected an unreviewable operation and requested one safe recovery for this executor. " +
   SAFE_RECOVERY_GUIDANCE;
 
-function hasCredentialLikeText(value) {
+function hasCredentialLikeText(value, depth = 0) {
   if (/^[{["]/u.test(value.trimStart())) {
     try {
       JSON.parse(value);
+      if (depth >= 16) { return true; }
+      let nestedCredential = false;
       // Decode only valid serialized text, never backslash escapes in arbitrary source.
-      value = value.replace(/"(?:\\.|[^"\\])*"/gu, (text) => `"${JSON.parse(text)}"`);
+      value = value.replace(/"(?:\\.|[^"\\])*"/gu, (text) => {
+        const decoded = JSON.parse(text);
+        nestedCredential ||= hasCredentialLikeText(decoded, depth + 1);
+        return `"${decoded}"`;
+      });
+      if (nestedCredential) { return true; }
     } catch (error) {
       if (!(error instanceof SyntaxError)) { throw error; }
     }
   }
-  if (secret.test(value) || authorizationHeaderSetter.test(value)) { return true; }
+  if (secret.test(value) || authorizationHeaderSetter.test(value) ||
+      /https?:\/\/[^/\s"'<>]+@/iu.test(value.replace(/[\t\r\n]/gu, ""))) { return true; }
   let sourceAssignments;
   for (const assignment of value.matchAll(credentialAssignment)) {
     if (/authorization/i.test(assignment[1])) {

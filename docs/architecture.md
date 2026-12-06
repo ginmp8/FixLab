@@ -112,6 +112,11 @@ whitespace, including attributed tags with quoted delimiters; ordinary display
 formatting is unchanged. Tag joining reaches a bounded fixed point before and
 after decoding; malformed nesting exceeding that budget is omitted, not returned
 as a partially classified value.
+Classification removes ASCII tab/CR/LF only in an additional URL-normalized
+representation. Valid serialized JSON keys and nested serialized text use
+bounded decoding for AccountKey/AccessKey detection and command-log redaction;
+arbitrary source escapes and the reviewed boolean/empty-mock exceptions are
+unchanged. Excessive serialized nesting is rejected or redacted, not exposed.
 Ordinary descriptions of key handling remain readable. Empty authorization
 function Jest mocks remain reviewable with LF or CRLF before the final object
 brace; argument-bearing mocks, chained mocks and actual header values remain

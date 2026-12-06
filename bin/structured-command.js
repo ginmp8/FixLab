@@ -28,15 +28,36 @@ const SECRET_PATTERN =
 const SECRET_ARGUMENT_PATTERN =
   /(--(?:password|passwd|secret|token|authorization|bearer|cookie|client-secret|api-key|account[-_]?key|access[-_]?key)\s+)(?:"[^"]*"|'[^']*'|[^\s]+)/giu;
 const AUTH_SCHEME_PATTERN = /(\b(?:bearer|basic)\s+)[^\s"',;]+/giu;
-const CREDENTIAL_URL_PATTERN = /(https?:\/\/[^:\s/]+:)[^@\s]+@/giu;
+const CREDENTIAL_URL_PATTERN = /(https?:\/\/[^: /]+:)[^@ ]+@/giu;
 
-function sanitize(value) {
-  return String(value)
+function sanitizeText(text, depth = 0) {
+  if (/^[{["]/u.test(text.trimStart())) {
+    try {
+      JSON.parse(text);
+      if (depth >= 16) { return "[REDACTED]"; }
+      text = text.replace(/"(?:\\.|[^"\\])*"/gu, (token, offset) => {
+        const decoded = JSON.parse(token);
+        if (/^\s*:/u.test(text.slice(offset + token.length))) {
+          const key = JSON.stringify(decoded);
+          return `${key}:0`.match(SECRET_PATTERN) ? key : token;
+        }
+        const cleaned = sanitizeText(decoded, depth + 1);
+        return cleaned === decoded ? token : JSON.stringify(cleaned);
+      });
+    } catch (error) {
+      if (!(error instanceof SyntaxError)) { throw error; }
+    }
+  }
+  return text
     .replace(HEADER_SECRET_PATTERN, "$1[REDACTED]")
     .replace(SECRET_PATTERN, "$1[REDACTED]")
     .replace(SECRET_ARGUMENT_PATTERN, "$1[REDACTED]")
     .replace(AUTH_SCHEME_PATTERN, "$1[REDACTED]")
     .replace(CREDENTIAL_URL_PATTERN, "$1[REDACTED]@");
+}
+
+function sanitize(value) {
+  return sanitizeText(String(value));
 }
 
 export { sanitize as sanitizeCommandOutput };
