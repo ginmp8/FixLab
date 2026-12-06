@@ -2130,6 +2130,7 @@ test("configured clones show sign-in guidance instead of asking to add a reposit
   let server;
   try {
     const profile = JSON.parse(readFileSync(join(repository, ".github", "fixlab", "repository-profile.json"), "utf8"));
+    profile.workflow = { mode: "efficient", publication: "draft" };
     profile.browserAutomation.authentication = {
       required: true, command: "node authenticate.js", statusPaths: [".auth/state.json"]
     };
@@ -2138,7 +2139,12 @@ test("configured clones show sign-in guidance instead of asking to add a reposit
     server = createDashboardServer({ repository: directory, packageRoot });
     const url = (await server.listen({ port: await availablePort() })).url;
     await openWorkflowControls(page, url);
+    await expect(page.locator("#start-button")).toBeEnabled();
+    await expect(page.locator('[name="deferValidation"]')).not.toBeChecked();
+    await page.locator('input[name="mode"][value="validate-only"]').check();
+    await expect(page.locator("#start-button")).toBeDisabled();
     await page.locator('input[name="mode"][value="playwright-only"]').check();
+    await expect(page.locator("#start-button")).toBeDisabled();
     await expect(page.locator("#readiness")).toHaveText("Sign-in required for live validation");
     await expect(page.locator("#welcome-add-repository")).toBeHidden();
     await expect(page.locator("#welcome-guidance")).toContainText("Connect Playwright");
@@ -2146,7 +2152,29 @@ test("configured clones show sign-in guidance instead of asking to add a reposit
     const status = await (await page.request.get(`${url}/api/status`)).json();
     expect(status.readiness.configurationReady).toBe(true);
     expect(status.readiness.profileReady).toBe(false);
+    expect(status.readiness.draftCodeReady).toBe(true);
     expect(status.job).toBeNull();
+    await page.locator('input[name="mode"][value="fix-and-validate"]').check();
+    for (const name of ["manualLocalhostTest", "runAllUiScenarios"]) {
+      const input = page.locator(`[name="${name}"]`);
+      await input.check();
+      await expect(page.locator("#start-button")).toBeDisabled();
+      await input.uncheck();
+      await expect(page.locator("#start-button")).toBeEnabled();
+    }
+    const posts = [];
+    await page.route("**/api/jobs", async (route) => {
+      posts.push(route.request().postDataJSON());
+      await route.fulfill({ contentType: "application/json", status: 202,
+        body: JSON.stringify({ job: { id: randomUUID(), mode: "fix-and-validate", status: "running",
+          request: "Reviewed draft code work", stages: {}, bugs: [], logs: [], activity: [] },
+        queue: [], history: [] }) });
+    });
+    await page.locator("#request").fill("Prepare draft code work with required local checks.");
+    await page.locator("#start-button").click();
+    await expect.poll(() => posts.length).toBe(1);
+    expect(posts[0].deferValidation).toBe(false);
+    expect(posts[0].skipLiveTests).toBe(false);
   } finally {
     await server?.close();
     rmSync(directory, { recursive: true, force: true });

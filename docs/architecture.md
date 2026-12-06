@@ -81,7 +81,10 @@ environment into explicit DEV consent: both automatic and manually selected
 gates enforce the job's retained explicit selection at execution. Deferred code
 work remains admissible without authorizing those gates. A fresh restart pins
 the current reviewed profile while preserving, not inventing, the environment
-choice and clearing prior executor grants. A business-write command must have a
+choice and clearing prior executor grants. Dashboard readiness also permits
+configured draft code work with pending live sign-in without selecting
+unverified/deferred local checks; ready publication and explicit live modes stay
+blocked until their prerequisites are met. A business-write command must have a
 durable dashboard history destination and successfully record its attempt before
 dispatch. Missing history and persistence errors both block the command.
 Business runners receive a fresh gate-owned, job-bound guarded browser channel

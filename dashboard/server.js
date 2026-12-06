@@ -1170,6 +1170,11 @@ export function inspectRepository(repository) {
         profileReady: false,
         configurationReady: configuration.ok,
         draftOnlyReady: true,
+        draftCodeReady: configuration.ok && allowsDraftIntegrationDeferral({
+          mode: "fix-and-validate", workflow: configuredWorkflow(profile),
+          testEvidence: { productionDatabaseReadOnly:
+            profile.browserAutomation?.apiAuthentication?.productionDatabaseReadOnly === true }
+        }),
         playwrightMode: profile.browserAutomation?.mode ?? "browser",
         profilePath,
         profileName:

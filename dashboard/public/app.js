@@ -1524,9 +1524,11 @@ function renderReadiness(readiness) {
   dashboardRepository = readiness.repository;
   document.querySelector("#workspace-title").textContent = readiness.profileName || "FixLab";
   document.querySelector("#workspace-repository").textContent = readiness.repository;
-  const draftOnly = readiness.draftOnlyReady &&
+  const explicitLive = form.querySelector('[name="manualLocalhostTest"]').checked ||
+    form.querySelector('[name="runAllUiScenarios"]').checked;
+  const draftOnly = readiness.draftOnlyReady && !explicitLive &&
     form.querySelector('[name="mode"]:checked')?.value === "fix-and-validate" &&
-    form.querySelector('[name="deferValidation"]').checked;
+    (form.querySelector('[name="deferValidation"]').checked || readiness.draftCodeReady === true);
   const ready = readiness.repositoryReady && (readiness.profileReady || draftOnly);
   const authenticationPending = readiness.configurationReady === true && !readiness.profileReady;
   const apiOnly = readiness.playwrightMode === "api";

@@ -9374,6 +9374,7 @@ test("draft code work permits missing live sign-in without deferring required lo
     statusPaths: ["missing-sign-in-state"] };
   const profilePath = join(repository, ".github", "fixlab", "repository-profile.json");
   writeFileSync(profilePath, JSON.stringify(profile));
+  assert.equal(inspectRepository(repository).draftCodeReady, true);
   let prompt;
   const { dashboard, url } = await startDashboard(repository, (input) => {
     prompt = input.prompt;
@@ -9396,8 +9397,10 @@ test("draft code work permits missing live sign-in without deferring required lo
     writeFileSync(profilePath, JSON.stringify({
       ...profile, workflow: { mode: "strict", publication: "ready" }
     }));
+    assert.equal(inspectRepository(repository).draftCodeReady, false);
     assert.equal((await post()).response.status, 400, "Ready publication still requires live readiness.");
     writeFileSync(profilePath, JSON.stringify({ ...profile, browserAutomation: {} }));
+    assert.equal(inspectRepository(repository).draftCodeReady, false);
     assert.equal((await post()).response.status, 400, "Draft work still requires valid configuration.");
     writeFileSync(profilePath, JSON.stringify(profile));
     const started = await post();
