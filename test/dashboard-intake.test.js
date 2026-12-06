@@ -1410,6 +1410,8 @@ test("linked PR titles omit credential assignments without hiding ordinary key d
       "AccessKey='synthetic-private-value'",
       "account_key=synthetic-private-value",
       "access-key: synthetic-private-value",
+      "--account-key synthetic-private-value",
+      "--access_key synthetic-private-value",
       "Improve AccountKey and AccessKey handling"
     ];
     fixture.client.reviewPullRequests = async () => titles.map((title, index) => ({
@@ -1424,7 +1426,7 @@ test("linked PR titles omit credential assignments without hiding ordinary key d
     const history = readTicketAutomationHistory(fixture.repository);
     assert.doesNotMatch(JSON.stringify(history), /synthetic-private-value/u);
     assert.equal(history.attempts[0].relatedPullRequests.filter(pr =>
-      pr.title === "[Sensitive detail omitted]").length, 4);
+      pr.title === "[Sensitive detail omitted]").length, 6);
   } finally { fixture.cleanup(); }
 });
 
