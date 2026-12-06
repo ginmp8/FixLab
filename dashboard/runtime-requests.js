@@ -59,21 +59,45 @@ export const AUTOMATIC_PERMISSION_RECOVERY_GUIDANCE =
   SAFE_RECOVERY_GUIDANCE;
 
 export function hasUnsafeSerializedText(value, isUnsafe, depth = 0) {
-  let nestedUnsafe = false;
-  // Validate each JSON string token so diffs/wrapped records do not require whole-record JSON.
-  value = value.replace(/"(?:\\.|[^"\\])*"/gu, (text) => {
+  const token = /"(?:\\.|[^"\\])*"/uy;
+  const separator = /\s*(?:\]\s*)?[:=]/uy;
+  const comma = /\s*,/uy;
+  const canonical = [];
+  let copiedThrough = 0;
+  let scanned = 0;
+  let cursor = 0;
+  while ((cursor = value.indexOf('"', cursor)) >= 0) {
+    token.lastIndex = cursor;
+    const text = token.exec(value)?.[0];
+    scanned += text?.length ?? value.length - cursor;
+    if (scanned > 16 * value.length) { return true; }
+    if (!text) { cursor++; continue; }
     let decoded;
     try {
       decoded = JSON.parse(text);
     } catch (error) {
       if (!(error instanceof SyntaxError)) { throw error; }
-      return text;
+      cursor++;
+      continue;
     }
-    if (depth >= 16) { nestedUnsafe = true; return text; }
-    nestedUnsafe ||= hasUnsafeSerializedText(decoded, isUnsafe, depth + 1);
-    return `"${decoded}"`;
-  });
-  return nestedUnsafe || isUnsafe(value);
+    if (depth >= 16 || hasUnsafeSerializedText(decoded, isUnsafe, depth + 1)) { return true; }
+    const end = cursor + text.length;
+    separator.lastIndex = end;
+    const suffix = separator.exec(value)?.[0];
+    if (suffix && isUnsafe(`${JSON.stringify(decoded)}${suffix}`)) { return true; }
+    comma.lastIndex = end;
+    const setter = value.slice(Math.max(0, cursor - 128), cursor)
+      .match(/\.\s*(?:set|append|setRequestHeader)\s*\(\s*$/iu)?.[0];
+    if (setter && comma.exec(value) && isUnsafe(`${setter}${JSON.stringify(decoded)},`)) { return true; }
+    if (cursor >= copiedThrough) {
+      canonical.push(value.slice(copiedThrough, cursor), `"${decoded}"`);
+      copiedThrough = end;
+    }
+    // The closing quote may also open a real key after an ambiguous prose/diff quote.
+    cursor = end - 1;
+  }
+  canonical.push(value.slice(copiedThrough));
+  return isUnsafe(canonical.join(""));
 }
 
 function hasCredentialLikeText(value) {

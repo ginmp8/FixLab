@@ -195,6 +195,10 @@ values are classified before discovery output. Independently validated JSON
 string tokens cover unified diffs and prose/HTML-wrapped records; arbitrary
 source escapes outside valid tokens are not decoded. Exhaustion of the
 16-level decoding bound fails closed.
+Ambiguous quote boundaries are reconsidered as token starts, and invalid tokens
+do not consume later valid keys. Decoded key/separator and header-setter syntax
+is classified independently. Quote scanning exceeding 16 input lengths is
+omitted rather than allowing malformed output to cause unbounded work.
 Ordinary descriptions of key handling remain readable. Empty authorization
 function Jest mocks remain reviewable with LF or CRLF before the final object
 brace; argument-bearing mocks, chained mocks and actual header values remain
