@@ -70,6 +70,40 @@ function sanitize(value) {
 
 export { sanitize as sanitizeCommandOutput };
 
+function continueCredentialStructure(value, state = null) {
+  if (!state && !/^[{["']/u.test(value.trimStart())) { return null; }
+  state ??= { closers: [], quote: "", escaped: false, omitted: false };
+  if (state.omitted) { return state; }
+  for (const character of value.trimStart()) {
+    if (state.quote) {
+      if (state.escaped) { state.escaped = false; }
+      else if (character === "\\") { state.escaped = true; }
+      else if (character === state.quote) { state.quote = ""; }
+    } else if (character === '"' || character === "'") { state.quote = character; }
+    else if (character === "{" || character === "[") {
+      if (state.closers.length >= 16) { state.omitted = true; return state; }
+      state.closers.push(character === "{" ? "}" : "]");
+    } else if (character === "}" || character === "]") {
+      if (state.closers.pop() !== character) { state.omitted = true; return state; }
+    }
+    if (!state.quote && !state.closers.length) { return null; }
+  }
+  return state;
+}
+
+function startingCredentialStructure(line) {
+  const canonical = line.replace(/"(?:\\.|[^"\\])*"/gu, (token, offset) =>
+    /^\s*:/u.test(line.slice(offset + token.length)) ? credentialJsonKey(token) ?? token : token);
+  for (const pattern of [SECRET_PATTERN, SECRET_ARGUMENT_PATTERN]) {
+    for (const match of canonical.matchAll(pattern)) {
+      const value = canonical.slice(match.index + match[1].length).trimStart();
+      const state = continueCredentialStructure(value);
+      if (state || /^[{[]/u.test(value)) { return { state }; }
+    }
+  }
+  return null;
+}
+
 function redactSplitCredentialUrls(text) {
   const offsets = [];
   const characters = [];
@@ -79,7 +113,7 @@ function redactSplitCredentialUrls(text) {
     characters.push(text[index]);
   }
   const normalized = characters.join("");
-  const matches = [...normalized.matchAll(/https?:\/\/[^/\s"'<>]+@/giu)];
+  const matches = [...normalized.matchAll(/https?:\/\/[^/\s]+@/giu)];
   for (const match of matches.reverse()) {
     const start = offsets[match.index];
     const end = offsets[match.index + match[0].length - 1] + 1;
@@ -93,15 +127,21 @@ export function createCommandOutputRedactor(onLine) {
   if (typeof onLine !== "function") { throw new TypeError("Command output redaction requires a line callback."); }
   let pendingCredentialValue = false;
   let pendingCredentialKey = false;
+  let credentialStructure = null;
   let privateKey = false;
   let urlLines = [];
   let urlCharacters = 0;
   let discardedUrl = false;
   const normalized = value => value.replace(/[\t\r\n]/gu, "");
-  const possibleUrl = value => /https?:\/\/[^/?#\s"'<>@]*$/iu.test(value) ||
+  const possibleUrl = value => /https?:\/\/[^/?#\s@]*$/iu.test(value) ||
     /(?:^|[^a-z0-9])(?:h|ht|htt|https?:?\/?)$/iu.test(value);
 
   const emit = (line, newline = true) => {
+    if (credentialStructure) {
+      credentialStructure = continueCredentialStructure(line, credentialStructure);
+      onLine(credentialStructure?.omitted ? "[Unreviewable credential value omitted]" : "[REDACTED]", newline);
+      return;
+    }
     if (/-----BEGIN [A-Z ]*PRIVATE KEY-----/u.test(line)) {
       privateKey = true;
       pendingCredentialKey = false;
@@ -114,6 +154,7 @@ export function createCommandOutputRedactor(onLine) {
     }
     if (pendingCredentialValue && line.trim()) {
       pendingCredentialValue = /^(?:bearer|basic)$/iu.test(line.trim());
+      credentialStructure = continueCredentialStructure(line);
       onLine("[REDACTED]", newline);
       return;
     }
@@ -126,10 +167,19 @@ export function createCommandOutputRedactor(onLine) {
           onLine(sanitize(line), newline);
         } else {
           pendingCredentialValue = /^[=:]\s*(?:bearer|basic)\s*$/iu.test(next);
+          credentialStructure = continueCredentialStructure(next.slice(1));
           onLine("[REDACTED]", newline);
         }
         return;
       }
+    }
+    const structure = startingCredentialStructure(line);
+    if (structure) {
+      credentialStructure = structure.state;
+      pendingCredentialKey = false;
+      pendingCredentialValue = false;
+      onLine(credentialStructure?.omitted ? "[Unreviewable credential value omitted]" : "[REDACTED]", newline);
+      return;
     }
     const sanitized = sanitize(line);
     pendingCredentialValue ||= /\b(?:bearer|basic)\s*$/iu.test(line);
@@ -164,7 +214,10 @@ export function createCommandOutputRedactor(onLine) {
         flush(true);
         pendingCredentialKey = false;
         pendingCredentialValue = false;
-        emit("[Oversized output line omitted by the capture limit]", newline);
+        if (credentialStructure) {
+          credentialStructure.omitted = true;
+          onLine("[Oversized output line omitted by the capture limit]", newline);
+        } else { emit("[Oversized output line omitted by the capture limit]", newline); }
         return;
       }
       if (discardedUrl) {
@@ -190,7 +243,7 @@ export function createCommandOutputRedactor(onLine) {
     },
     finish() {
       const candidate = normalized(urlLines.map(entry => entry.line).join("\n"));
-      const url = candidate.match(/https?:\/\/[^/?#\s"'<>@]*$/iu)?.[0];
+      const url = candidate.match(/https?:\/\/[^/?#\s@]*$/iu)?.[0];
       let omitted = false;
       if (url) {
         try { new URL(url); } catch (error) {

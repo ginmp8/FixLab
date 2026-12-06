@@ -132,6 +132,8 @@ test("authorization source identifiers are reviewable without exposing authoriza
     '{"Account\\u004bey":"synthetic-private-value"}',
     '{"Acc\\u0065ssKey":"synthetic-private-value"}',
     "https://reviewer:synthetic-private-value\t@example.invalid",
+    "https://reviewer:\nsynthetic-private-value\"tail@example.invalid/path",
+    "https://reviewer:\nsynthetic-private-value'tail@example.invalid/path",
     `const value = "Basic ${encoded}";`
   ]) {
     for (const padding of ["", " ".repeat(9000)]) {

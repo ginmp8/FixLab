@@ -147,6 +147,10 @@ test("structured execution keeps compact diagnostics and redacted evidence", asy
             `console.log(${JSON.stringify("ht\ntps://reviewer:scheme-line-private-value@example.invalid")});`,
             `console.log(${JSON.stringify("Authorization:\nBearer\nauth-line-private-value")});`,
             `console.log(${JSON.stringify("Authorization: Bearer\nscheme-on-header-private-value")});`,
+            `console.log(${JSON.stringify('{"token": {\n  "opaque": "nested-container-private-value",\n  "nested": ["nested-array-private-value"]\n}}')});`,
+            `console.log(${JSON.stringify('"Account\\u004bey":\n[\n  {"value": "pending-container-private-value"}\n]')});`,
+            `console.log(${JSON.stringify('password="quoted-prefix\nquoted-continuation-private-value\\"escaped-tail\nquoted-last-private-value"')});`,
+            `console.log(${JSON.stringify('https://reviewer:\nquote-private"\ntail@example.invalid/path')});`,
             "console.log('Safe local http://localhost:3000');",
             "console.log('Readable after local address.');",
             `console.log(${JSON.stringify('"AccountKey"\nReadable diagnostic after a key discussion')});`,
@@ -220,7 +224,7 @@ test("structured execution keeps compact diagnostics and redacted evidence", asy
     );
     assert.doesNotMatch(
       stdoutEvidence,
-      /super-secret-value|bearer-secret-value|json-secret-value|encoded-account-private-value|encoded-access-private-value|encoded-nested-private-value|url-tab-private-value|pretty-account-private-value|split-access-private-value|chunk-access-private-value|json-tail-private-value|plain-tail-private-value|line-private-value|argument-line-private-value|key-separator-private-value|key-value-separator-private-value|url-line-private-value|scheme-line-private-value|auth-line-private-value|scheme-on-header-private-value/
+      /super-secret-value|bearer-secret-value|json-secret-value|encoded-account-private-value|encoded-access-private-value|encoded-nested-private-value|url-tab-private-value|pretty-account-private-value|split-access-private-value|chunk-access-private-value|json-tail-private-value|plain-tail-private-value|line-private-value|argument-line-private-value|key-separator-private-value|key-value-separator-private-value|url-line-private-value|scheme-line-private-value|auth-line-private-value|scheme-on-header-private-value|nested-container-private-value|nested-array-private-value|pending-container-private-value|quoted-continuation-private-value|quoted-last-private-value|quote-private/
     );
     assert.match(stdoutEvidence, /token=\[REDACTED\]/);
     assert.match(stdoutEvidence, /Authorization: \[REDACTED\]/);
@@ -246,17 +250,18 @@ test("oversized lines remain bounded and never expose partial credentials", asyn
       reuse: false,
       timeoutSeconds: 5,
       command: process.execPath,
-      commandArgs: ["-e", "console.log('\"AccountKey\":');process.stdout.write('token='+ 'x'.repeat(300000));console.log('\\nhttps://reviewer:');for(let i=0;i<20;i++)console.log('url-overflow-private'+'x'.repeat(7000));console.log('@example.invalid\\n# tests 1\\n# pass 1')"]
+      commandArgs: ["-e", "console.log('\"AccountKey\":');process.stdout.write('token='+ 'x'.repeat(300000));console.log('\\nhttps://reviewer:');for(let i=0;i<20;i++)console.log('url-overflow-private'+'x'.repeat(7000));console.log('@example.invalid\\n# tests 1\\n# pass 1');console.log('token:'+ '['.repeat(17));console.log('budget-container-private');console.log(']'.repeat(17))"]
     }, { stdout: output.stream, stderr: output.stream });
     assert.equal(status, 0);
     assert.match(output.text(), /Oversized output lines omitted: 1/);
     assert.ok(Buffer.byteLength(output.text()) < 2000);
     const evidenceDirectory = output.text().match(/^Evidence: (.+)$/mu)[1];
     const evidence = readFileSync(join(evidenceDirectory, "stdout.log"), "utf8");
-    assert.doesNotMatch(evidence, /token=|xxxxxxxx|url-overflow-private/);
+    assert.doesNotMatch(evidence, /token=|xxxxxxxx|url-overflow-private|budget-container-private/);
     assert.match(evidence, /# tests 1\n# pass 1/u);
     assert.match(evidence, /Unreviewable credential URL omitted/u);
-    assert.ok(Buffer.byteLength(evidence) < 1000);
+    assert.match(evidence, /Unreviewable credential value omitted/u);
+    assert.ok(Buffer.byteLength(evidence) < 1200);
   } finally {
     rmSync(repository, { recursive: true, force: true });
   }

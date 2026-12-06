@@ -147,6 +147,14 @@ Ordinary URLs and subsequent diagnostics remain readable. Private-key blocks
 remain redacted until their own stream's end marker; a marker on the other stream
 cannot release their contents. Raw ticket result/activity parsing precedes
 diagnostic redaction, and result frames are never forwarded.
+Quoted URL userinfo uses the same broad check before and after ASCII URL
+whitespace normalization, including literal quotes that URL parsing encodes.
+Credential values beginning quoted text, objects or arrays retain lexical
+quote/escape and bracket state across lines, without retaining raw contents.
+The entire structured-value line is redacted, including inline object values.
+Unterminated quotes remain hidden; malformed or more than 16 nested containers
+are explicitly omitted through stream completion. An oversized line inside a
+pending structured value also keeps its unreviewable tail hidden.
 Known ADO HTTP 401 failures invalidate the shared token even when optional
 comments or images return partial evidence with a warning. An operation stops
 subsequent image reads with that rejected token; already-issued parallel metadata

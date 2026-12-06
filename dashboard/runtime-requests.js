@@ -76,7 +76,7 @@ function hasCredentialLikeText(value, depth = 0) {
     }
   }
   if (secret.test(value) || authorizationHeaderSetter.test(value) ||
-      /https?:\/\/[^/\s"'<>]+@/iu.test(value.replace(/[\t\r\n]/gu, ""))) { return true; }
+      /https?:\/\/[^/\s]+@/iu.test(value.replace(/[\t\r\n]/gu, ""))) { return true; }
   let sourceAssignments;
   for (const assignment of value.matchAll(credentialAssignment)) {
     if (/authorization/i.test(assignment[1])) {
