@@ -84,7 +84,9 @@ the current reviewed profile while preserving, not inventing, the environment
 choice and clearing prior executor grants. Dashboard readiness also permits
 configured draft code work with pending live sign-in without selecting
 unverified/deferred local checks; ready publication and explicit live modes stay
-blocked until their prerequisites are met. A business-write command must have a
+blocked until their prerequisites are met. Configuration-ready profiles retain
+their reviewed environment and staged phase plan while sign-in is pending,
+without inferring explicit DEV consent. A business-write command must have a
 durable dashboard history destination and successfully record its attempt before
 dispatch. Missing history and persistence errors both block the command.
 Business runners receive a fresh gate-owned, job-bound guarded browser channel
@@ -101,9 +103,12 @@ Linked PR metadata uses shared runtime-text and command-output credential checks
 before normal investigations or interrupted-recovery responses, including
 AccountKey and AccessKey assignments. Sensitive target branches are rejected
 before entering history, prompts or feedback. Titles are checked in full before
-and after HTML normalization, then truncated only after both credential checks.
+and after HTML normalization, then truncated only after credential checks.
 Security-evidence ticket fields, comments and attachment names use the same
 raw-and-normalized checks before their bounded discovery output is returned.
+Classification also checks entity-decoded, tag-joined text without display
+whitespace, including attributed tags with quoted delimiters; ordinary display
+formatting is unchanged.
 Ordinary descriptions of key handling remain readable. Empty authorization
 function Jest mocks remain reviewable with LF or CRLF before the final object
 brace; argument-bearing mocks, chained mocks and actual header values remain

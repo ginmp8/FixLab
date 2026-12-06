@@ -1163,8 +1163,16 @@ export function inspectRepository(repository) {
       ? liveTestProfile
       : validateLiveTestConfiguration(profile, resolvedRepository);
     sharedWorktreeConfig(profile, resolvedRepository);
+    const validationPlan = configuration.ok ? {
+      environments: configuredValidationEnvironments(profile),
+      liveValidationPhases: stagedLiveValidationGates(profile).map(gate => ({
+        id: gate.id, command: `${gate.command} ${gate.args.join(" ")}`,
+        workingDirectory: gate.workingDirectory
+      }))
+    } : {};
     if (!liveTestProfile.ok) {
       return {
+        ...validationPlan,
         repository: resolvedRepository,
         repositoryReady: true,
         profileReady: false,
@@ -1188,6 +1196,7 @@ export function inspectRepository(repository) {
     const postBases = inspectPostBaseConfiguration(resolvedRepository);
     const devApi = inspectDevApiConfiguration(resolvedRepository);
     return {
+      ...validationPlan,
       repository: resolvedRepository,
       repositoryReady: true,
       profileReady: true,
@@ -1199,13 +1208,8 @@ export function inspectRepository(repository) {
       postBaseSetupErrors: postBases.errors,
       devApiConfigured: devApi.configured,
       devApiSetupError: devApi.error,
-      liveValidationPhases: stagedLiveValidationGates(profile).map(gate => ({
-        id: gate.id, command: `${gate.command} ${gate.args.join(" ")}`,
-        workingDirectory: gate.workingDirectory
-      })),
       playwrightMode: profile.browserAutomation?.mode ?? "browser",
       profilePath,
-      environments: configuredValidationEnvironments(profile),
       profileName:
         typeof profile.name === "string" && profile.name.trim()
           ? profile.name.trim()

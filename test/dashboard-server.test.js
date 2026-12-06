@@ -9370,11 +9370,17 @@ test("draft code work permits missing live sign-in without deferring required lo
       { id: "local-tests", stage: "review", required: true, command: process.execPath,
         args: ["-e", "process.exit(7)"], workingDirectory: ".", timeoutSeconds: 30 }
     ] } });
+  profile.browserAutomation.validationPhases = {
+    syntheticScript: "test:synthetic", businessWriteScript: "test:business"
+  };
   profile.browserAutomation.authentication = { required: true, command: "npm run sso",
     statusPaths: ["missing-sign-in-state"] };
   const profilePath = join(repository, ".github", "fixlab", "repository-profile.json");
   writeFileSync(profilePath, JSON.stringify(profile));
   assert.equal(inspectRepository(repository).draftCodeReady, true);
+  assert.deepEqual(inspectRepository(repository).environments, ["dev"]);
+  assert.deepEqual(inspectRepository(repository).liveValidationPhases.map(gate => gate.id),
+    ["live-synthetic", "live-business-write"]);
   let prompt;
   const { dashboard, url } = await startDashboard(repository, (input) => {
     prompt = input.prompt;

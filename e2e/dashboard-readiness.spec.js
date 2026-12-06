@@ -2131,6 +2131,9 @@ test("configured clones show sign-in guidance instead of asking to add a reposit
   try {
     const profile = JSON.parse(readFileSync(join(repository, ".github", "fixlab", "repository-profile.json"), "utf8"));
     profile.workflow = { mode: "efficient", publication: "draft" };
+    profile.browserAutomation.validationPhases = {
+      syntheticScript: "test:synthetic", businessWriteScript: "test:business"
+    };
     profile.browserAutomation.authentication = {
       required: true, command: "node authenticate.js", statusPaths: [".auth/state.json"]
     };
@@ -2140,6 +2143,12 @@ test("configured clones show sign-in guidance instead of asking to add a reposit
     const url = (await server.listen({ port: await availablePort() })).url;
     await openWorkflowControls(page, url);
     await expect(page.locator("#start-button")).toBeEnabled();
+    await expect(page.locator("#target-environment option")).toHaveText([
+      "Profile default", "LOCAL", "DEV", "SIT"
+    ]);
+    await expect(page.locator("#live-validation-plan")).toContainText(
+      "npm run test:synthetic (in .) → npm run test:business (in .)");
+    await page.locator("#target-environment").selectOption("dev");
     await expect(page.locator('[name="deferValidation"]')).not.toBeChecked();
     await page.locator('input[name="mode"][value="validate-only"]').check();
     await expect(page.locator("#start-button")).toBeDisabled();
@@ -2175,6 +2184,7 @@ test("configured clones show sign-in guidance instead of asking to add a reposit
     await expect.poll(() => posts.length).toBe(1);
     expect(posts[0].deferValidation).toBe(false);
     expect(posts[0].skipLiveTests).toBe(false);
+    expect(posts[0].targetEnvironment).toBe("dev");
   } finally {
     await server?.close();
     rmSync(directory, { recursive: true, force: true });

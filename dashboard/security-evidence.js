@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { apiSessionHelper } from "./api-authentication.js";
-import { azureDevOpsToken, azureDevOpsRequestJson, parseAzureDevOpsWorkItem, safeMetadataText, sanitizeAzureDevOpsHtml } from "./intake.js";
+import { azureDevOpsToken, azureDevOpsRequestJson, metadataTextRepresentations, parseAzureDevOpsWorkItem, safeMetadataText, sanitizeAzureDevOpsHtml } from "./intake.js";
 import { setupPath } from "./repository-setup.js";
 
 export const SECURITY_EVIDENCE_GUIDANCE =
@@ -146,8 +146,9 @@ export async function securityEvidenceReadiness(repository, profile, { checkAcce
 
 function boundedText(value, maximum = 4000) {
   const raw = String(value ?? "");
-  const text = sanitizeAzureDevOpsHtml(raw);
-  const clean = [raw, text].some(candidate => !safeMetadataText(candidate, candidate.length) ||
+  const candidates = metadataTextRepresentations(raw);
+  const text = candidates[1];
+  const clean = candidates.some(candidate => !safeMetadataText(candidate, candidate.length) ||
     /\b(?:AccountKey|AccessKey|SharedAccessSignature|sig)\s*["']?\s*[=:]/iu.test(candidate) ||
     /\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/u.test(candidate))
     ? "[Sensitive detail omitted]" : text;

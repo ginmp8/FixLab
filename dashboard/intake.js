@@ -19,9 +19,25 @@ import { sanitizeCommandOutput } from "../bin/structured-command.js";
 export const MAX_SCREENSHOTS = 5;
 export const MAX_SCREENSHOT_BYTES = 2 * 1024 * 1024;
 export const MAX_SCREENSHOT_TOTAL_BYTES = 8 * 1024 * 1024;
+const metadataHtmlTags = /<(?:[^"'<>]|"[^"]*"|'[^']*')*>/gu;
+
+export function metadataTextRepresentations(value) {
+  const joined = sanitizeAzureDevOpsHtml(value.replace(metadataHtmlTags, ""))
+    .replace(/&colon;/giu, ":").replace(/&sol;/giu, "/")
+    .replace(/&commat;/giu, "@").replace(/&equals;/giu, "=")
+    .replace(/&Tab;/giu, "\t").replace(/&NewLine;/giu, "\n")
+    .replace(metadataHtmlTags, "");
+  return [
+    value,
+    sanitizeAzureDevOpsHtml(value),
+    joined
+  ];
+}
+
 export function safeMetadataText(value, limit) {
-  return safeRuntimeText(value, limit) && sanitizeCommandOutput(value) === value &&
-    !/https?:\/\/[^/\s"'<>]+@/iu.test(value);
+  return safeRuntimeText(value, limit) && metadataTextRepresentations(value).every(candidate =>
+    safeRuntimeText(candidate, limit) && sanitizeCommandOutput(candidate) === candidate &&
+    !/https?:\/\/[^/\s"'<>]+@/iu.test(candidate));
 }
 const azureDevOpsResource = "499b84ac-1321-427f-aa17-267ca6975798";
 const imageTypes = new Map([
