@@ -3259,7 +3259,7 @@ test("ticket output is redacted before forwarding, including split credentials a
         repository: fixture.repository, prompt: "Fixture",
         onOutput(stream, text) {
           displayed.push({ stream, text });
-          assert.doesNotMatch(JSON.stringify(displayed), /stdout-private|stdout-basic-private|stderr-private|private-key-body|result-private|auth-forward-private|url-forward-private|opaque-pem-body|ticket-container-private|ticket-quoted-private/);
+          assert.doesNotMatch(JSON.stringify(displayed), /stdout-private|stdout-basic-private|stderr-private|private-key-body|result-private|auth-forward-private|url-forward-private|opaque-pem-body|ticket-container-private|ticket-quoted-private|ticket-later-private|ticket-closing-private/);
         },
         executor(options) {
           options.onOutput("stdout", "Safe progress.\nAuthor");
@@ -3275,6 +3275,8 @@ test("ticket output is redacted before forwarding, including split credentials a
           options.onOutput("stdout", '"token": {\n"opaque": "ticket-container-private"\n}\n');
           options.onOutput("stdout", 'password="start\n');
           options.onOutput("stdout", 'ticket-quoted-private"\n');
+          options.onOutput("stdout", 'token: {}, password: "start\nticket-later-private"\n');
+          options.onOutput("stdout", 'password="start\nend", token: {\n"opaque": "ticket-closing-private"\n}\n');
           options.onOutput("stderr", "word=stderr-private");
           options.onOutput("stdout", "-----BEGIN PRIVATE KEY-----\nopaque-pem-body-a\n");
           options.onOutput("stderr", "\n-----END PRIVATE KEY-----\n");

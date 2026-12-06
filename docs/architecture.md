@@ -155,6 +155,12 @@ The entire structured-value line is redacted, including inline object values.
 Unterminated quotes remain hidden; malformed or more than 16 nested containers
 are explicitly omitted through stream completion. An oversized line inside a
 pending structured value also keeps its unreviewable tail hidden.
+Continuation scanning preserves leading whitespace and consumes actual line
+breaks for escape handling. Closing a value reclassifies the remaining fields
+on that same line, and completed inline containers do not hide later credential
+keys or dangling assignments. Oversized command lines retain only a bounded
+eight-character scheme recognizer and authority flag while discarding chunks,
+so a URL beginning inside the oversized line cannot expose its next-line tail.
 Known ADO HTTP 401 failures invalidate the shared token even when optional
 comments or images return partial evidence with a warning. An operation stops
 subsequent image reads with that rejected token; already-issued parallel metadata

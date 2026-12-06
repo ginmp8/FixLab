@@ -70,11 +70,16 @@ function sanitize(value) {
 
 export { sanitize as sanitizeCommandOutput };
 
-function continueCredentialStructure(value, state = null) {
-  if (!state && !/^[{["']/u.test(value.trimStart())) { return null; }
+function continueCredentialStructure(value, state = null, onComplete = () => {}) {
+  if (!state) {
+    value = value.trimStart();
+    if (!/^[{["']/u.test(value)) { return null; }
+  }
   state ??= { closers: [], quote: "", escaped: false, omitted: false };
   if (state.omitted) { return state; }
-  for (const character of value.trimStart()) {
+  const text = `${value}\n`;
+  for (let index = 0; index < text.length; index++) {
+    const character = text[index];
     if (state.quote) {
       if (state.escaped) { state.escaped = false; }
       else if (character === "\\") { state.escaped = true; }
@@ -86,7 +91,10 @@ function continueCredentialStructure(value, state = null) {
     } else if (character === "}" || character === "]") {
       if (state.closers.pop() !== character) { state.omitted = true; return state; }
     }
-    if (!state.quote && !state.closers.length) { return null; }
+    if (!state.quote && !state.closers.length) {
+      onComplete(value.slice(index + 1));
+      return null;
+    }
   }
   return state;
 }
@@ -94,14 +102,37 @@ function continueCredentialStructure(value, state = null) {
 function startingCredentialStructure(line) {
   const canonical = line.replace(/"(?:\\.|[^"\\])*"/gu, (token, offset) =>
     /^\s*:/u.test(line.slice(offset + token.length)) ? credentialJsonKey(token) ?? token : token);
+  let completedStructure = false;
   for (const pattern of [SECRET_PATTERN, SECRET_ARGUMENT_PATTERN]) {
     for (const match of canonical.matchAll(pattern)) {
       const value = canonical.slice(match.index + match[1].length).trimStart();
       const state = continueCredentialStructure(value);
-      if (state || /^[{[]/u.test(value)) { return { state }; }
+      if (state) { return { state }; }
+      completedStructure ||= /^[{[]/u.test(value);
     }
   }
-  return null;
+  return completedStructure ? { state: null } : null;
+}
+
+function createUrlContinuationTracker() {
+  let suffix = "";
+  let authority = false;
+  return {
+    write(text) {
+      for (const character of text) {
+        if (/[\t\r\n]/u.test(character)) { continue; }
+        if (authority) {
+          if (!/[/?#\s@]/u.test(character)) { continue; }
+          authority = false;
+          suffix = "";
+        }
+        suffix = `${suffix}${character}`.slice(-8);
+        if (/https?:\/\/$/iu.test(suffix)) { authority = true; suffix = ""; }
+      }
+    },
+    get pending() { return authority || /(?:https?:?\/?|h|ht|htt)$/iu.test(suffix); },
+    reset() { suffix = ""; authority = false; }
+  };
 }
 
 function redactSplitCredentialUrls(text) {
@@ -136,9 +167,35 @@ export function createCommandOutputRedactor(onLine) {
   const possibleUrl = value => /https?:\/\/[^/?#\s@]*$/iu.test(value) ||
     /(?:^|[^a-z0-9])(?:h|ht|htt|https?:?\/?)$/iu.test(value);
 
+  const retainFollowing = line => {
+    const sanitized = sanitize(line);
+    if (!line.trim()) { return { sanitized, structure: null }; }
+    pendingCredentialKey = false;
+    pendingCredentialValue = /\b(?:bearer|basic)\s*$/iu.test(line);
+    if (/(?:[=:]|--[a-z_-]+|\b(?:bearer|basic))\s*$/iu.test(sanitized)) {
+      const continuation = `${sanitized} 0`;
+      if (sanitize(continuation) !== continuation) { pendingCredentialValue = true; }
+    }
+    if (!pendingCredentialValue) {
+      const token = sanitized.match(/"(?:\\.|[^"\\])*"\s*$/u)?.[0].trim() ?? sanitized.trim();
+      const key = token.startsWith('"') ? credentialJsonKey(token)
+        : /^[a-z_$][a-z0-9_$ \t-]*$/iu.test(token) ? credentialJsonKey(JSON.stringify(token)) : null;
+      if (key) { pendingCredentialKey = true; }
+    }
+    const structure = startingCredentialStructure(line);
+    credentialStructure = structure?.state ?? null;
+    if (credentialStructure) { pendingCredentialKey = false; pendingCredentialValue = false; }
+    if (/-----BEGIN [A-Z ]*PRIVATE KEY-----/u.test(line)) {
+      privateKey = !/-----END [A-Z ]*PRIVATE KEY-----/u.test(line);
+    }
+    return { sanitized, structure };
+  };
+
   const emit = (line, newline = true) => {
     if (credentialStructure) {
-      credentialStructure = continueCredentialStructure(line, credentialStructure);
+      let remaining = "";
+      credentialStructure = continueCredentialStructure(line, credentialStructure, tail => { remaining = tail; });
+      if (!credentialStructure) { retainFollowing(remaining); }
       onLine(credentialStructure?.omitted ? "[Unreviewable credential value omitted]" : "[REDACTED]", newline);
       return;
     }
@@ -154,7 +211,9 @@ export function createCommandOutputRedactor(onLine) {
     }
     if (pendingCredentialValue && line.trim()) {
       pendingCredentialValue = /^(?:bearer|basic)$/iu.test(line.trim());
-      credentialStructure = continueCredentialStructure(line);
+      let remaining = line;
+      credentialStructure = continueCredentialStructure(line, null, tail => { remaining = tail; });
+      if (!credentialStructure) { retainFollowing(remaining); }
       onLine("[REDACTED]", newline);
       return;
     }
@@ -167,33 +226,17 @@ export function createCommandOutputRedactor(onLine) {
           onLine(sanitize(line), newline);
         } else {
           pendingCredentialValue = /^[=:]\s*(?:bearer|basic)\s*$/iu.test(next);
-          credentialStructure = continueCredentialStructure(next.slice(1));
+          let remaining = next.slice(1);
+          credentialStructure = continueCredentialStructure(remaining, null, tail => { remaining = tail; });
+          if (!credentialStructure) { retainFollowing(remaining); }
           onLine("[REDACTED]", newline);
         }
         return;
       }
     }
-    const structure = startingCredentialStructure(line);
-    if (structure) {
-      credentialStructure = structure.state;
-      pendingCredentialKey = false;
-      pendingCredentialValue = false;
-      onLine(credentialStructure?.omitted ? "[Unreviewable credential value omitted]" : "[REDACTED]", newline);
-      return;
-    }
-    const sanitized = sanitize(line);
-    pendingCredentialValue ||= /\b(?:bearer|basic)\s*$/iu.test(line);
-    if (/(?:[=:]|--[a-z_-]+|\b(?:bearer|basic))\s*$/iu.test(sanitized)) {
-      const continuation = `${sanitized} 0`;
-      if (sanitize(continuation) !== continuation) { pendingCredentialValue = true; }
-    }
-    if (!pendingCredentialValue) {
-      const token = sanitized.trim();
-      const key = token.startsWith('"') ? credentialJsonKey(token)
-        : /^[a-z_$][a-z0-9_$ \t-]*$/iu.test(token) ? credentialJsonKey(JSON.stringify(token)) : null;
-      if (key) { pendingCredentialKey = true; }
-    }
-    onLine(sanitized, newline);
+    const { sanitized, structure } = retainFollowing(line);
+    onLine(structure ? credentialStructure?.omitted
+      ? "[Unreviewable credential value omitted]" : "[REDACTED]" : sanitized, newline);
   };
 
   const flush = omitted => {
@@ -208,9 +251,14 @@ export function createCommandOutputRedactor(onLine) {
     }
   };
   return {
-    write(line, omitted = false, newline = true) {
+    write(line, omitted = false, newline = true, urlContinuation) {
       if (omitted || line.length > MAX_LINE_CHARACTERS) {
-        discardedUrl ||= urlLines.length > 0;
+        if (urlContinuation === undefined) {
+          const tracker = createUrlContinuationTracker();
+          tracker.write(line);
+          urlContinuation = tracker.pending;
+        }
+        discardedUrl ||= urlLines.length > 0 || urlContinuation;
         flush(true);
         pendingCredentialKey = false;
         pendingCredentialValue = false;
@@ -676,6 +724,7 @@ function createCollector(path) {
   let capturedBytes = 0;
   let totalBytes = 0;
   let remainder = "";
+  const oversizedUrl = createUrlContinuationTracker();
   let oversizedLine = false;
   let oversizedLines = 0;
   let truncated = false;
@@ -804,11 +853,14 @@ function createCollector(path) {
       const omitted = oversizedLine || line.length > MAX_LINE_CHARACTERS;
       if (omitted) {
         oversizedLines += 1;
+        oversizedUrl.write(line);
       }
       oversizedLine = false;
-      redactor.write(line, omitted);
+      redactor.write(line, omitted, true, omitted ? oversizedUrl.pending : undefined);
+      oversizedUrl.reset();
     }
     if (oversizedLine || remainder.length > MAX_LINE_CHARACTERS) {
+      oversizedUrl.write(remainder);
       oversizedLine = true;
       remainder = "";
     }
@@ -819,7 +871,8 @@ function createCollector(path) {
       if (oversizedLine) {
         oversizedLines += 1;
       }
-      redactor.write(remainder, oversizedLine, false);
+      if (oversizedLine) { oversizedUrl.write(remainder); }
+      redactor.write(remainder, oversizedLine, false, oversizedLine ? oversizedUrl.pending : undefined);
       remainder = "";
     }
     redactor.finish();
