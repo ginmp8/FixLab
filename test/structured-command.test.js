@@ -172,6 +172,12 @@ test("structured execution keeps compact diagnostics and redacted evidence", asy
             `console.log(${JSON.stringify('+ "Account\\u004bey"\n+ :\n+ diff-separator-private')});`,
             `console.log(${JSON.stringify(`https://reviewer:\n${"opaque\n".repeat(15)}stream-limit-private@example.invalid/path\nReadable after URL line limit.`)});`,
             `console.log(${JSON.stringify("Authorization: Bearer synthetic NormalLabel:\nReadable after non-secret header field.")});`,
+            `console.log(${JSON.stringify('const contacts = ["https://example.invalid","support@example.invalid"];')});`,
+            `console.log(${JSON.stringify('const contacts = ["https://example.invalid","mailto:support@example.invalid"];')});`,
+            `console.log(${JSON.stringify(JSON.stringify('const contacts = ["https://example.invalid","support@example.invalid"];'))});`,
+            `console.log(${JSON.stringify("<a href='https://example.invalid'>support@example.invalid</a>")});`,
+            `console.log(${JSON.stringify('{"https://reviewer:uri-key-private@example.invalid": "label"}')});`,
+            `console.log(${JSON.stringify('Recorded "change: {"url":"https://reviewer:uri-quote-prefix-private@example.invalid"}')});`,
             "console.log('Safe local http://localhost:3000');",
             "console.log('Readable after local address.');",
             `console.log(${JSON.stringify('"AccountKey"\nReadable diagnostic after a key discussion')});`,
@@ -252,6 +258,7 @@ test("structured execution keeps compact diagnostics and redacted evidence", asy
     assert.doesNotMatch(stdoutEvidence, /quote-record-private|quote-prefix-private/u);
     assert.doesNotMatch(stdoutEvidence, /diff-separator-private/u);
     assert.doesNotMatch(stdoutEvidence, /stream-limit-private/u);
+    assert.doesNotMatch(stdoutEvidence, /uri-key-private|uri-quote-prefix-private/u);
     assert.match(stdoutEvidence, /Readable after URL line limit\./u);
     assert.match(stdoutEvidence, /Authorization: \[REDACTED\]/);
     assert.match(stdoutEvidence, /"token":\[REDACTED\]/);
@@ -261,6 +268,10 @@ test("structured execution keeps compact diagnostics and redacted evidence", asy
     assert.match(stdoutEvidence, /Safe final http:\/\/localhost:3000$/u);
     assert.match(stdoutEvidence, /Readable after quote overflow\./u);
     assert.match(stdoutEvidence, /Readable after non-secret header field\./u);
+    assert.match(stdoutEvidence, /const contacts = \["https:\/\/example\.invalid","support@example\.invalid"\];/u);
+    assert.match(stdoutEvidence, /const contacts = \["https:\/\/example\.invalid","mailto:support@example\.invalid"\];/u);
+    assert.ok(stdoutEvidence.includes(JSON.stringify('const contacts = ["https://example.invalid","support@example.invalid"];')));
+    assert.match(stdoutEvidence, /<a href='https:\/\/example\.invalid'>support@example\.invalid<\/a>/u);
     assert.match(stdoutEvidence, /"AccessKey":\[REDACTED\]/);
   } finally {
     rmSync(repository, { recursive: true, force: true });

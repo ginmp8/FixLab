@@ -8,7 +8,7 @@ export function validateToolApprovalMode(value = "ask") {
   }
   return value;
 }
-const secret = /bearer\s|(?:password|passwd|secret|token|cookie|api[_-]?key)\s*["':=]|(?:account[-_ \t]?key|access[-_ \t]?key)\s*["']?\s*[:=]|(?:gh[pousr]_|github_pat_|eyJ)[A-Za-z0-9_-]{16,}|https?:\/\/[^/\s]+@|[?&](?:sig|code|key|access_token|client_secret)=|-----BEGIN [A-Z ]*PRIVATE KEY-----/i;
+const secret = /bearer\s|(?:password|passwd|secret|token|cookie|api[_-]?key)\s*["':=]|(?:account[-_ \t]?key|access[-_ \t]?key)\s*["']?\s*[:=]|(?:gh[pousr]_|github_pat_|eyJ)[A-Za-z0-9_-]{16,}|[?&](?:sig|code|key|access_token|client_secret)=|-----BEGIN [A-Z ]*PRIVATE KEY-----/i;
 const credentialAssignment = /(?<![\w-])([\w-]+)(?:\s+header)?(?:(?:\\*["'])?\s*(?:\]\s*)?[:=]|\s+is\s+\S)/gi;
 const booleanSourceAssignment = /(?<=\bbool[ \t]+)[A-Za-z_]\w*[ \t]*=[ \t]*(?:true|false)[ \t]*;/g;
 const jestFunctionSourceAssignment = /(?<![\w-])[A-Za-z_]\w*Authorization\w*[ \t]*:[ \t]*jest\.fn\([ \t]*\)(?=[ \t\r\n]*[,}])/g;
@@ -58,29 +58,106 @@ export const AUTOMATIC_PERMISSION_RECOVERY_GUIDANCE =
   "FixLab rejected an unreviewable operation and requested one safe recovery for this executor. " +
   SAFE_RECOVERY_GUIDANCE;
 
-export function* validJsonStringTokens(value) {
-  const token = /"(?:\\.|[^"\\])*"/uy;
+function* quotedTextTokens(value, quote = '"', decode = false) {
+  const token = quote === '"' ? /"(?:\\.|[^"\\])*"/uy : /'(?:\\.|[^'\\])*'/uy;
   let scanned = 0;
   let cursor = 0;
-  while ((cursor = value.indexOf('"', cursor)) >= 0) {
+  while ((cursor = value.indexOf(quote, cursor)) >= 0) {
     token.lastIndex = cursor;
     const text = token.exec(value)?.[0];
     scanned += text?.length ?? value.length - cursor;
     if (scanned > 16 * value.length) { yield { limit: true }; return; }
     if (!text) { cursor++; continue; }
     let decoded;
-    try {
-      decoded = JSON.parse(text);
-    } catch (error) {
-      if (!(error instanceof SyntaxError)) { throw error; }
-      cursor++;
-      continue;
+    if (decode) {
+      try {
+        decoded = JSON.parse(text);
+      } catch (error) {
+        if (!(error instanceof SyntaxError)) { throw error; }
+        cursor++;
+        continue;
+      }
     }
     const end = cursor + text.length;
     yield { index: cursor, end, text, decoded };
     // The closing quote may also open a real key after an ambiguous prose/diff quote.
     cursor = end - 1;
   }
+}
+
+export function* validJsonStringTokens(value) {
+  yield* quotedTextTokens(value, '"', true);
+}
+
+function quotedUrlBoundary(value, candidate) {
+  let left = candidate.index - 1;
+  while (left >= 0 && /[ \t]/u.test(value[left])) { left--; }
+  const framed = left < 0 || /[\r\n[({=:,]/u.test(value[left]);
+  let right = candidate.end;
+  while (right < value.length && /\s/u.test(value[right])) { right++; }
+  if (right === value.length) { return true; }
+  if (value[right] === ">") { return value[left] === "="; }
+  return framed && (right > candidate.end || /[,;)\]}:=]/u.test(value[right]));
+}
+
+export function credentialUrlSpans(value) {
+  if (!/h[\t\r\n]*t[\t\r\n]*t[\t\r\n]*p(?:[\t\r\n]*s)?[\t\r\n]*:[\t\r\n]*\/[\t\r\n]*\//iu.test(value)) {
+    return [];
+  }
+  const offsets = [];
+  const characters = [];
+  for (let index = 0; index < value.length; index++) {
+    if (/[\t\r\n]/u.test(value[index])) { continue; }
+    offsets.push(index);
+    characters.push(value[index]);
+  }
+  const normalized = characters.join("");
+  const scopes = [];
+  for (const quote of ['"', "'"]) {
+    for (const candidate of quotedTextTokens(value, quote)) {
+      if (candidate.limit) { return null; }
+      if (!quotedUrlBoundary(value, candidate)) { continue; }
+      let serialized = false;
+      if (quote === '"') {
+        try { JSON.parse(candidate.text); serialized = true; }
+        catch (error) { if (!(error instanceof SyntaxError)) { throw error; } }
+      }
+      scopes.push({ ...candidate, serialized });
+    }
+  }
+  scopes.sort((a, b) => a.index - b.index);
+  const spans = [];
+  const active = [];
+  let cursor = 0;
+  for (const scheme of normalized.matchAll(/https?:\/\//giu)) {
+    const start = offsets[scheme.index];
+    while (cursor < scopes.length && scopes[cursor].index < start) {
+      active.push(scopes[cursor++]);
+    }
+    while (active.length && active.at(-1).end <= start) { active.pop(); }
+    const scope = active.at(-1);
+    // Valid serialized strings are checked independently by the bounded JSON decoder.
+    if (scope?.serialized) { continue; }
+    let end = offsets.length;
+    if (scope) {
+      let lower = scheme.index;
+      let upper = end;
+      while (lower < upper) {
+        const middle = Math.floor((lower + upper) / 2);
+        if (offsets[middle] < scope.end - 1) { lower = middle + 1; }
+        else { upper = middle; }
+      }
+      end = lower;
+    }
+    const match = normalized.slice(scheme.index, end).match(/^https?:\/\/[^/\s]+@/iu);
+    if (match) { spans.push({ start, end: offsets[scheme.index + match[0].length - 1] + 1 }); }
+  }
+  return spans;
+}
+
+export function hasCredentialUrl(value) {
+  const spans = credentialUrlSpans(value);
+  return spans === null || spans.length > 0;
 }
 
 function precedingHeaderSetter(value, index) {
@@ -103,8 +180,9 @@ function precedingHeaderSetter(value, index) {
   return value[index] === "." ? `.${method}(` : "";
 }
 
-export function hasUnsafeSerializedText(value, isUnsafe, depth = 0) {
+export function hasUnsafeSerializedText(value, isUnsafe, depth = 0, isUnsafeRaw) {
   value = value.replace(/^[+-](?![+-])/gmu, "");
+  if (isUnsafeRaw?.(value)) { return true; }
   const separator = /\s*(?:\]\s*)?[:=]/uy;
   const comma = /\s*,/uy;
   const canonical = [];
@@ -112,7 +190,7 @@ export function hasUnsafeSerializedText(value, isUnsafe, depth = 0) {
   for (const candidate of validJsonStringTokens(value)) {
     if (candidate.limit) { return true; }
     const { index: cursor, end, decoded } = candidate;
-    if (depth >= 16 || hasUnsafeSerializedText(decoded, isUnsafe, depth + 1)) { return true; }
+    if (depth >= 16 || hasUnsafeSerializedText(decoded, isUnsafe, depth + 1, isUnsafeRaw)) { return true; }
     separator.lastIndex = end;
     const suffix = separator.exec(value)?.[0];
     if (suffix && isUnsafe(`${JSON.stringify(decoded)}${suffix}`)) { return true; }
@@ -129,12 +207,11 @@ export function hasUnsafeSerializedText(value, isUnsafe, depth = 0) {
 }
 
 function hasCredentialLikeText(value) {
-  return hasUnsafeSerializedText(value, hasPlainCredentialLikeText);
+  return hasUnsafeSerializedText(value, hasPlainCredentialLikeText, 0, hasCredentialUrl);
 }
 
 function hasPlainCredentialLikeText(value) {
-  if (secret.test(value) || authorizationHeaderSetter.test(value) ||
-      /https?:\/\/[^/\s]+@/iu.test(value.replace(/[\t\r\n]/gu, ""))) { return true; }
+  if (secret.test(value) || authorizationHeaderSetter.test(value)) { return true; }
   let sourceAssignments;
   for (const assignment of value.matchAll(credentialAssignment)) {
     if (/authorization/i.test(assignment[1])) {

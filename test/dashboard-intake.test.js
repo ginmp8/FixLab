@@ -756,6 +756,17 @@ test("security discovery follows approved finding links but never downloads dash
 test("security discovery omits credential-bearing ticket fields, comments and attachment names", async () => {
   const fixture = securityFixture();
   try {
+    const discover = text => discoverSecurityEvidence(fixture.repository, fixture.profile,
+      "https://dev.azure.com/example-org/Example%20Project/_workitems/edit/42", {
+        tokenProvider: () => "private-token",
+        requestJson: async url => url.includes("/comments?")
+          ? { comments: [{ text }] }
+          : { id: 42, fields: {
+            "System.TeamProject": "Example Project", "System.Title": text,
+            "System.Description": text, "Microsoft.VSTS.TCM.ReproSteps": text,
+            "Microsoft.VSTS.Common.AcceptanceCriteria": text
+          }, relations: [{ rel: "AttachedFile", attributes: { name: text } }] }
+      });
     for (const text of [
       'password="synthetic-private-value"',
       "'password': 'synthetic-private-value'",
@@ -803,19 +814,20 @@ test("security discovery omits credential-bearing ticket fields, comments and at
       "AccessKey='synthetic-private-value'",
       'headers.set("Authorization", "synthetic-private-value")'
     ]) {
-      const result = await discoverSecurityEvidence(fixture.repository, fixture.profile,
-        "https://dev.azure.com/example-org/Example%20Project/_workitems/edit/42", {
-          tokenProvider: () => "private-token",
-          requestJson: async url => url.includes("/comments?")
-            ? { comments: [{ text }] }
-            : { id: 42, fields: {
-              "System.TeamProject": "Example Project", "System.Title": text,
-              "System.Description": text, "Microsoft.VSTS.TCM.ReproSteps": text,
-              "Microsoft.VSTS.Common.AcceptanceCriteria": text
-            }, relations: [{ rel: "AttachedFile", attributes: { name: text } }] }
-        });
+      const result = await discover(text);
       assert.doesNotMatch(JSON.stringify(result), /synthetic-private-value|private-other-value|private-password/u, text);
       assert.match(JSON.stringify(result), /omitted|redacted/iu);
+    }
+    for (const text of [
+      '<a href="https://example.invalid">support@example.invalid</a>',
+      "<a href='https://example.invalid'>support@example.invalid</a>",
+      'const contacts = ["https://example.invalid","support@example.invalid"];',
+      'const contacts = ["https://example.invalid","mailto:support@example.invalid"];',
+      JSON.stringify('const contacts = ["https://example.invalid","support@example.invalid"];')
+    ]) {
+      const result = JSON.stringify(await discover(text));
+      assert.match(result, /support@example\.invalid/u);
+      assert.doesNotMatch(result, /\[Sensitive detail omitted\]/u);
     }
   } finally { fixture.cleanup(); }
 });

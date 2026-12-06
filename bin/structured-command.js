@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
-import { validJsonStringTokens } from "../dashboard/runtime-requests.js";
+import { credentialUrlSpans, hasCredentialUrl, hasUnsafeSerializedText, validJsonStringTokens } from "../dashboard/runtime-requests.js";
 import { spawnWindowsExecutor, quoteWindowsArgument } from "../dashboard/windows-executor.js";
 import { createHash, randomUUID } from "node:crypto";
 import {
@@ -32,7 +32,6 @@ const SECRET_ARGUMENT_PATTERN =
   /(--(?:password|passwd|secret|token|authorization|bearer|cookie|client-secret|api-key|account[-_]?key|access[-_]?key)\s+)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s]+)/giu;
 const AUTH_SCHEME_PATTERN = /(\b(?:bearer|basic)\s+)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s"',;]+)/giu;
 const AUTH_SCHEME_PREFIX_PATTERN = /(\b(?:bearer|basic)\s+)/giu;
-const CREDENTIAL_URL_PATTERN = /(https?:\/\/[^: /]+:)[^@ ]+@/giu;
 
 function credentialJsonKey(token) {
   try {
@@ -62,12 +61,13 @@ function sanitizeText(text, depth = 0) {
     const cleaned = sanitizeText(decoded, depth + 1);
     return cleaned === decoded ? token : JSON.stringify(cleaned);
   });
-  return redactSplitCredentialUrls(text)
+  const sanitized = redactSplitCredentialUrls(text)
     .replace(HEADER_SECRET_PATTERN, "$1[REDACTED]")
     .replace(SECRET_PATTERN, "$1[REDACTED]")
     .replace(SECRET_ARGUMENT_PATTERN, "$1[REDACTED]")
-    .replace(AUTH_SCHEME_PATTERN, "$1[REDACTED]")
-    .replace(CREDENTIAL_URL_PATTERN, "$1[REDACTED]@");
+    .replace(AUTH_SCHEME_PATTERN, "$1[REDACTED]");
+  // URL boundaries require original quote framing, not canonical credential-key text.
+  return hasUnsafeSerializedText(sanitized, () => false, 0, hasCredentialUrl) ? "[REDACTED]" : sanitized;
 }
 
 function sanitize(value) {
@@ -184,21 +184,9 @@ function createUrlContinuationTracker() {
 }
 
 function redactSplitCredentialUrls(text) {
-  if (!/h[\t\r\n]*t[\t\r\n]*t[\t\r\n]*p(?:[\t\r\n]*s)?[\t\r\n]*:[\t\r\n]*\/[\t\r\n]*\//iu.test(text)) {
-    return text;
-  }
-  const offsets = [];
-  const characters = [];
-  for (let index = 0; index < text.length; index++) {
-    if (/[\t\r\n]/u.test(text[index])) { continue; }
-    offsets.push(index);
-    characters.push(text[index]);
-  }
-  const normalized = characters.join("");
-  const matches = [...normalized.matchAll(/https?:\/\/[^/\s]+@/giu)];
-  for (const match of matches.reverse()) {
-    const start = offsets[match.index];
-    const end = offsets[match.index + match[0].length - 1] + 1;
+  const spans = credentialUrlSpans(text);
+  if (spans === null) { return "[Unreviewable credential URL omitted]"; }
+  for (const { start, end } of spans.reverse()) {
     const breaks = text.slice(start, end).match(/\n/gu)?.join("") ?? "";
     text = `${text.slice(0, start)}[REDACTED]${breaks}${text.slice(end)}`;
   }

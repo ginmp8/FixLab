@@ -147,8 +147,14 @@ Ordinary URLs and subsequent diagnostics remain readable. Private-key blocks
 remain redacted until their own stream's end marker; a marker on the other stream
 cannot release their contents. Raw ticket result/activity parsing precedes
 diagnostic redaction, and result frames are never forwarded.
-Quoted URL userinfo uses the same broad check before and after ASCII URL
-whitespace normalization, including literal quotes that URL parsing encodes.
+URL userinfo classification and command redaction share individual candidate
+boundaries before and after ASCII URL whitespace normalization. Separate quoted
+source values and HTML attributes cannot join a public URL to an unrelated email.
+Valid serialized strings are checked independently by the bounded JSON decoder;
+remaining command content is checked through that decoder before retention.
+Literal quotes inside actual userinfo remain protected. Candidate matching uses
+ordered quote scopes and bounded offset lookup rather than rescanning every
+quoted value or normalized suffix.
 Credential values beginning quoted text, objects or arrays retain lexical
 quote/escape and bracket state across lines, without retaining raw contents.
 The entire structured-value line is redacted, including inline object values.

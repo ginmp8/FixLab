@@ -113,6 +113,19 @@ test("authorization source identifiers are reviewable without exposing authoriza
   });
   assert.equal(prompt.canApprove, true);
   assert.equal(prompt.canUseFileTrust, true);
+  for (const diff of [
+    'const contacts = ["https://example.invalid","support@example.invalid"];',
+    'const contacts = ["https://example.invalid","mailto:support@example.invalid"];',
+    JSON.stringify('const contacts = ["https://example.invalid","support@example.invalid"];'),
+    JSON.stringify(JSON.stringify('const contacts = ["https://example.invalid","support@example.invalid"];')),
+    "const contacts = ['https://example.invalid','support@example.invalid'];",
+    '<a href="https://example.invalid">support@example.invalid</a>',
+    "<a href='https://example.invalid'>support@example.invalid</a>"
+  ]) {
+    const safe = runtimePermissionPrompt({ kind: "write", fileName: "test.js", diff });
+    assert.equal(safe.canApprove, true, diff);
+    assert.equal(safe.canUseFileTrust, true, diff);
+  }
   const state = fixture();
   state.bridge.receive({ ...prompt, id: randomUUID() });
   assert.equal(state.requests[0].canApprove, true);
@@ -143,6 +156,10 @@ test("authorization source identifiers are reviewable without exposing authoriza
     "https://reviewer:synthetic-private-value\t@example.invalid",
     "https://reviewer:\nsynthetic-private-value\"tail@example.invalid/path",
     "https://reviewer:\nsynthetic-private-value'tail@example.invalid/path",
+    '{"https://reviewer:synthetic-private-value@example.invalid": "label"}',
+    'Recorded "change: {"url":"https://reviewer:synthetic-private-value@example.invalid"}',
+    JSON.stringify({ url: "https://reviewer:synthetic-private-value\"tail@example.invalid" }),
+    "const url = 'https://reviewer:synthetic-private-value@example.invalid';",
     `const value = "Basic ${encoded}";`
   ]) {
     for (const padding of ["", " ".repeat(9000)]) {
