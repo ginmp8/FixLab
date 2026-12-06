@@ -70,6 +70,139 @@ function sanitize(value) {
 
 export { sanitize as sanitizeCommandOutput };
 
+function redactSplitCredentialUrls(text) {
+  const offsets = [];
+  const characters = [];
+  for (let index = 0; index < text.length; index++) {
+    if (/[\t\r\n]/u.test(text[index])) { continue; }
+    offsets.push(index);
+    characters.push(text[index]);
+  }
+  const normalized = characters.join("");
+  const matches = [...normalized.matchAll(/https?:\/\/[^/\s"'<>]+@/giu)];
+  for (const match of matches.reverse()) {
+    const start = offsets[match.index];
+    const end = offsets[match.index + match[0].length - 1] + 1;
+    const breaks = text.slice(start, end).match(/\n/gu)?.join("") ?? "";
+    text = `${text.slice(0, start)}[REDACTED]${breaks}${text.slice(end)}`;
+  }
+  return text;
+}
+
+export function createCommandOutputRedactor(onLine) {
+  if (typeof onLine !== "function") { throw new TypeError("Command output redaction requires a line callback."); }
+  let pendingCredentialValue = false;
+  let pendingCredentialKey = false;
+  let privateKey = false;
+  let urlLines = [];
+  let urlCharacters = 0;
+  let discardedUrl = false;
+  const normalized = value => value.replace(/[\t\r\n]/gu, "");
+  const possibleUrl = value => /https?:\/\/[^/?#\s"'<>@]*$/iu.test(value) ||
+    /(?:^|[^a-z0-9])(?:h|ht|htt|https?:?\/?)$/iu.test(value);
+
+  const emit = (line, newline = true) => {
+    if (/-----BEGIN [A-Z ]*PRIVATE KEY-----/u.test(line)) {
+      privateKey = true;
+      pendingCredentialKey = false;
+      pendingCredentialValue = false;
+    }
+    if (privateKey) {
+      onLine("[REDACTED]", newline);
+      if (/-----END [A-Z ]*PRIVATE KEY-----/u.test(line)) { privateKey = false; }
+      return;
+    }
+    if (pendingCredentialValue && line.trim()) {
+      pendingCredentialValue = /^(?:bearer|basic)$/iu.test(line.trim());
+      onLine("[REDACTED]", newline);
+      return;
+    }
+    if (pendingCredentialKey && line.trim()) {
+      pendingCredentialKey = false;
+      const next = line.trimStart();
+      if (/^[=:]/u.test(next)) {
+        if (/^[=:]\s*$/u.test(next)) {
+          pendingCredentialValue = true;
+          onLine(sanitize(line), newline);
+        } else {
+          pendingCredentialValue = /^[=:]\s*(?:bearer|basic)\s*$/iu.test(next);
+          onLine("[REDACTED]", newline);
+        }
+        return;
+      }
+    }
+    const sanitized = sanitize(line);
+    pendingCredentialValue ||= /\b(?:bearer|basic)\s*$/iu.test(line);
+    if (/(?:[=:]|--[a-z_-]+|\b(?:bearer|basic))\s*$/iu.test(sanitized)) {
+      const continuation = `${sanitized} 0`;
+      if (sanitize(continuation) !== continuation) { pendingCredentialValue = true; }
+    }
+    if (!pendingCredentialValue) {
+      const token = sanitized.trim();
+      const key = token.startsWith('"') ? credentialJsonKey(token)
+        : /^[a-z_$][a-z0-9_$ \t-]*$/iu.test(token) ? credentialJsonKey(JSON.stringify(token)) : null;
+      if (key) { pendingCredentialKey = true; }
+    }
+    onLine(sanitized, newline);
+  };
+
+  const flush = omitted => {
+    const lines = urlLines;
+    urlLines = [];
+    urlCharacters = 0;
+    if (omitted) {
+      for (const entry of lines) { emit("[Unreviewable credential URL omitted]", entry.newline); }
+    } else {
+      const sanitized = redactSplitCredentialUrls(lines.map(entry => entry.line).join("\n")).split("\n");
+      for (const [index, line] of sanitized.entries()) { emit(line, lines[index].newline); }
+    }
+  };
+  return {
+    write(line, omitted = false, newline = true) {
+      if (omitted || line.length > MAX_LINE_CHARACTERS) {
+        discardedUrl ||= urlLines.length > 0;
+        flush(true);
+        pendingCredentialKey = false;
+        pendingCredentialValue = false;
+        emit("[Oversized output line omitted by the capture limit]", newline);
+        return;
+      }
+      if (discardedUrl) {
+        if (/^[/?#]/u.test(line.trimStart())) { discardedUrl = false; }
+        else {
+          emit("[Unreviewable credential URL omitted]", newline);
+          if (/[/?#@]/u.test(line)) { discardedUrl = false; }
+          return;
+        }
+      }
+      const candidate = normalized([...urlLines.map(entry => entry.line), line].join("\n"));
+      if (urlLines.length || possibleUrl(candidate)) {
+        if (urlLines.length >= 16 || urlCharacters + line.length > MAX_LINE_CHARACTERS) {
+          flush(true);
+          emit("[Unreviewable credential URL omitted]", newline);
+          discardedUrl = true;
+          return;
+        }
+        urlLines.push({ line, newline });
+        urlCharacters += line.length;
+        if (!possibleUrl(candidate)) { flush(false); }
+      } else { emit(line, newline); }
+    },
+    finish() {
+      const candidate = normalized(urlLines.map(entry => entry.line).join("\n"));
+      const url = candidate.match(/https?:\/\/[^/?#\s"'<>@]*$/iu)?.[0];
+      let omitted = false;
+      if (url) {
+        try { new URL(url); } catch (error) {
+          if (!(error instanceof TypeError)) { throw error; }
+          omitted = true;
+        }
+      }
+      if (urlLines.length) { flush(omitted); }
+    }
+  };
+}
+
 function sha256(value) {
   return createHash("sha256").update(value).digest("hex");
 }
@@ -490,8 +623,6 @@ function createCollector(path) {
   let capturedBytes = 0;
   let totalBytes = 0;
   let remainder = "";
-  let pendingCredentialValue = false;
-  let pendingCredentialKey = false;
   let oversizedLine = false;
   let oversizedLines = 0;
   let truncated = false;
@@ -508,41 +639,6 @@ function createCollector(path) {
   let total = null;
   let suites = null;
   let durationMs = null;
-
-  const sanitizeCollectedLine = (line, omitted) => {
-    if (omitted) {
-      pendingCredentialValue = false;
-      pendingCredentialKey = false;
-      return "[Oversized output line omitted by the capture limit]";
-    }
-    if (pendingCredentialValue && line.trim()) {
-      pendingCredentialValue = false;
-      return "[REDACTED]";
-    }
-    if (pendingCredentialKey && line.trim()) {
-      pendingCredentialKey = false;
-      const next = line.trimStart();
-      if (/^[=:]/u.test(next)) {
-        if (/^[=:]\s*$/u.test(next)) {
-          pendingCredentialValue = true;
-          return sanitize(line);
-        }
-        return "[REDACTED]";
-      }
-    }
-    const sanitized = sanitize(line);
-    if (/(?:[=:]|--[a-z_-]+|\b(?:bearer|basic))\s*$/iu.test(sanitized)) {
-      const continuation = `${sanitized} 0`;
-      if (sanitize(continuation) !== continuation) { pendingCredentialValue = true; }
-    }
-    if (!pendingCredentialValue) {
-      const token = sanitized.trim();
-      const key = token.startsWith('"') ? credentialJsonKey(token)
-        : /^[a-z_$][a-z0-9_$ \t-]*$/iu.test(token) ? credentialJsonKey(JSON.stringify(token)) : null;
-      if (key) { pendingCredentialKey = true; }
-    }
-    return sanitized;
-  };
 
   const appendSanitized = (value) => {
     if (capturedBytes >= MAX_CAPTURE_BYTES_PER_STREAM) {
@@ -642,6 +738,10 @@ function createCollector(path) {
     }
   };
 
+  const redactor = createCommandOutputRedactor((line, newline) => {
+    appendSanitized(`${line}${newline ? "\n" : ""}`);
+    inspectLine(line);
+  });
   const write = (chunk) => {
     const text = chunk.toString();
     totalBytes += Buffer.byteLength(text);
@@ -649,13 +749,11 @@ function createCollector(path) {
     remainder = lines.pop() ?? "";
     for (const line of lines) {
       const omitted = oversizedLine || line.length > MAX_LINE_CHARACTERS;
-      const sanitizedLine = sanitizeCollectedLine(line, omitted);
       if (omitted) {
         oversizedLines += 1;
       }
       oversizedLine = false;
-      appendSanitized(`${sanitizedLine}\n`);
-      inspectLine(sanitizedLine);
+      redactor.write(line, omitted);
     }
     if (oversizedLine || remainder.length > MAX_LINE_CHARACTERS) {
       oversizedLine = true;
@@ -665,14 +763,13 @@ function createCollector(path) {
 
   const finish = () => {
     if (remainder || oversizedLine) {
-      const sanitizedLine = sanitizeCollectedLine(remainder, oversizedLine);
       if (oversizedLine) {
         oversizedLines += 1;
       }
-      appendSanitized(sanitizedLine);
-      inspectLine(sanitizedLine);
+      redactor.write(remainder, oversizedLine, false);
       remainder = "";
     }
+    redactor.finish();
     return {
       path,
       totalBytes,

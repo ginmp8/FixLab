@@ -3259,7 +3259,7 @@ test("ticket output is redacted before forwarding, including split credentials a
         repository: fixture.repository, prompt: "Fixture",
         onOutput(stream, text) {
           displayed.push({ stream, text });
-          assert.doesNotMatch(JSON.stringify(displayed), /stdout-private|stdout-basic-private|stderr-private|private-key-body|result-private/);
+          assert.doesNotMatch(JSON.stringify(displayed), /stdout-private|stdout-basic-private|stderr-private|private-key-body|result-private|auth-forward-private|url-forward-private|opaque-pem-body/);
         },
         executor(options) {
           options.onOutput("stdout", "Safe progress.\nAuthor");
@@ -3267,8 +3267,16 @@ test("ticket output is redacted before forwarding, including split credentials a
           options.onOutput("stdout", "ization: Bearer stdout-private\n");
           options.onOutput("stdout", "Ba");
           options.onOutput("stdout", "sic stdout-basic-private\n");
+          options.onOutput("stdout", "Authorization\n:\nBearer\n");
+          options.onOutput("stdout", "auth-forward-pr");
+          options.onOutput("stdout", "ivate\nht\n");
+          options.onOutput("stdout", "tps://reviewer:\nurl-forward-private-a\n");
+          options.onOutput("stdout", "url-forward-private-b@example.invalid\n");
           options.onOutput("stderr", "word=stderr-private");
-          options.onOutput("stdout", "-----BEGIN PRIVATE KEY-----\nprivate-key-body\n-----END PRIVATE KEY-----\n");
+          options.onOutput("stdout", "-----BEGIN PRIVATE KEY-----\nopaque-pem-body-a\n");
+          options.onOutput("stderr", "\n-----END PRIVATE KEY-----\n");
+          options.onOutput("stdout", "opaque-pem-body-b\n-----END PRIVATE KEY-----\n");
+          options.onOutput("stderr", "password=final-stderr-private");
           options.onOutput("stdout", `FIXLAB_TICKET_RESULT|${JSON.stringify({
             outcome: "analysis", summary: invalidResult ? "Basic result-private" : "Focused checks passed."
           })}\n`);

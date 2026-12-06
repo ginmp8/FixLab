@@ -3,6 +3,7 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSyn
 import { join, relative, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { azureDevOpsCommentFingerprint, createAzureDevOpsTicketClient, formatAzureDevOpsComment, loadRepositoryProfile, resolveArtifactRoot, safeMetadataText as safeTicketText, sanitizeAzureDevOpsHtml } from "./intake.js";
+import { createCommandOutputRedactor } from "../bin/structured-command.js";
 import { spawnSync } from "node:child_process";
 import { stripVTControlCharacters } from "node:util";
 import { configuredPostSafety } from "./dev-post.js";
@@ -563,7 +564,9 @@ async function executeTicketAgentAttempt({
   const artifactDirectory = setupPath(gitDirectory, join("fixlab", "command-evidence"));
   mkdirSync(artifactDirectory, { recursive: true, mode: 0o700 });
   const buffers = { stdout: "", stderr: "" };
-  let privateKey = false;
+  const redactOutput = stream =>
+    createCommandOutputRedactor(text => onOutput(stream, `${recordedText(text, 10000)}\n`));
+  const redactors = { stdout: redactOutput("stdout"), stderr: redactOutput("stderr") };
   const lease = createExecutorLease(repository, randomUUID()).acquire(sessionId);
   let releaseLease = false;
   let outcome;
@@ -646,9 +649,7 @@ async function executeTicketAgentAttempt({
     if (stream === "stdout") { line(text); }
     const display = stripVTControlCharacters(text);
     if (display.trim().startsWith("FIXLAB_TICKET_RESULT|")) { return; }
-    if (/-----BEGIN [A-Z ]*PRIVATE KEY-----/u.test(display)) { privateKey = true; }
-    onOutput(stream, `${privateKey ? "[Sensitive detail omitted]" : recordedText(display, 10000)}\n`);
-    if (/-----END [A-Z ]*PRIVATE KEY-----/u.test(display)) { privateKey = false; }
+    redactors[stream].write(display);
   };
   try {
     handle = executor({
@@ -693,6 +694,7 @@ async function executeTicketAgentAttempt({
     for (const [stream, text] of Object.entries(buffers)) {
       if (text && Buffer.byteLength(text) <= 128 * 1024) { outputLine(stream, text); }
     }
+    for (const redactor of Object.values(redactors)) { redactor.finish(); }
     if (!stopped()) {
       const error = new Error("The owned ticket executor has not stopped; retain its watcher lock.");
       error.ownedExecutorRunning = true;

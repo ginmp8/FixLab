@@ -136,6 +136,17 @@ delimiter; oversized values are omitted and clear that pending state.
 Recognized quoted or plain keys can also precede their `:`/`=` separator on a
 separate line. A following separator activates value redaction, including a third
 value line; without that separator, the next unrelated diagnostic stays readable.
+Command evidence and forwarded ticket diagnostics share one bounded streaming
+redactor with independent stdout/stderr state. Bare Bearer/Basic schemes retain
+the following payload even when the header itself was already redacted.
+Credential URL classification joins ASCII tab/CR/LF across capture lines and
+maps matches back to the original line boundaries. Incomplete URL candidates
+retain at most 16 lines and 64 KiB; exceeding either budget explicitly omits the
+unreviewable continuation through its URI delimiter instead of leaking a tail.
+Ordinary URLs and subsequent diagnostics remain readable. Private-key blocks
+remain redacted until their own stream's end marker; a marker on the other stream
+cannot release their contents. Raw ticket result/activity parsing precedes
+diagnostic redaction, and result frames are never forwarded.
 Known ADO HTTP 401 failures invalidate the shared token even when optional
 comments or images return partial evidence with a warning. An operation stops
 subsequent image reads with that rejected token; already-issued parallel metadata
