@@ -99,6 +99,8 @@ before normal investigations or interrupted-recovery responses, including
 AccountKey and AccessKey assignments. Sensitive target branches are rejected
 before entering history, prompts or feedback. Titles are checked in full before
 and after HTML normalization, then truncated only after both credential checks.
+Security-evidence ticket fields, comments and attachment names use the same
+raw-and-normalized checks before their bounded discovery output is returned.
 Ordinary descriptions of key handling remain readable. Empty authorization
 function Jest mocks remain reviewable with LF or CRLF before the final object
 brace; argument-bearing mocks, chained mocks and actual header values remain

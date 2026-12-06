@@ -764,6 +764,9 @@ test("security discovery omits credential-bearing ticket fields, comments and at
       'Authorization: "synthetic-private-value"',
       "https://synthetic-private-value:private-password@example.test/path",
       "https://synthetic-private-value@example.test/path",
+      "https://reviewer:synthetic-private-value<span>@</span>example.invalid",
+      `https://reviewer:synthetic-private-value${"x".repeat(5000)}<span>@</span>example.invalid`,
+      "Access<span>Key</span>=&quot;synthetic-private-value&quot;",
       'AccountKey="synthetic-private-value"',
       "AccessKey='synthetic-private-value'",
       'headers.set("Authorization", "synthetic-private-value")'
