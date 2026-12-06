@@ -117,6 +117,12 @@ representation. Valid serialized JSON keys and nested serialized text use
 bounded decoding for AccountKey/AccessKey detection and command-log redaction;
 arbitrary source escapes and the reviewed boolean/empty-mock exceptions are
 unchanged. Excessive serialized nesting is rejected or redacted, not exposed.
+Command logs validate individual JSON string tokens even when a pretty-printed
+record spans multiple captured lines. Escaped quotes stay within their complete
+redacted value, rather than exposing a suffix after a premature quote boundary.
+Each stream retains a dangling credential key until its following scalar value
+arrives, including across chunks and blank lines; oversized values are omitted
+and clear that pending state.
 Ordinary descriptions of key handling remain readable. Empty authorization
 function Jest mocks remain reviewable with LF or CRLF before the final object
 brace; argument-bearing mocks, chained mocks and actual header values remain

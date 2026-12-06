@@ -24,30 +24,38 @@ const MAX_TIMEOUT_SECONDS = 2_147_483;
 const HEADER_SECRET_PATTERN =
   /(\b(?:authorization|proxy-authorization|cookie|set-cookie)\s*:\s*).+$/gimu;
 const SECRET_PATTERN =
-  /((?:"|')?(?:password|passwd|secret|token|authorization|bearer|cookie|client[-_]?secret|api[-_]?key|account[-_ \t]?key|access[-_ \t]?key)(?:"|')?\s*(?:=|:)\s*)(?:(?:bearer|basic)\s+)?(?:"[^"]*"|'[^']*'|[^\s,;]+)/giu;
+  /((?:"|')?(?:password|passwd|secret|token|authorization|bearer|cookie|client[-_]?secret|api[-_]?key|account[-_ \t]?key|access[-_ \t]?key)(?:"|')?\s*(?:=|:)\s*)(?:(?:bearer|basic)\s+)?(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;]+)/giu;
 const SECRET_ARGUMENT_PATTERN =
-  /(--(?:password|passwd|secret|token|authorization|bearer|cookie|client-secret|api-key|account[-_]?key|access[-_]?key)\s+)(?:"[^"]*"|'[^']*'|[^\s]+)/giu;
+  /(--(?:password|passwd|secret|token|authorization|bearer|cookie|client-secret|api-key|account[-_]?key|access[-_]?key)\s+)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s]+)/giu;
 const AUTH_SCHEME_PATTERN = /(\b(?:bearer|basic)\s+)[^\s"',;]+/giu;
 const CREDENTIAL_URL_PATTERN = /(https?:\/\/[^: /]+:)[^@ ]+@/giu;
 
+function credentialJsonKey(token) {
+  try {
+    const key = JSON.stringify(JSON.parse(token));
+    return `${key}:0`.match(SECRET_PATTERN) ? key : null;
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) { throw error; }
+    return null;
+  }
+}
+
 function sanitizeText(text, depth = 0) {
-  if (/^[{["]/u.test(text.trimStart())) {
+  if (depth >= 16) { return "[REDACTED]"; }
+  text = text.replace(/"(?:\\.|[^"\\])*"/gu, (token, offset) => {
+    let decoded;
     try {
-      JSON.parse(text);
-      if (depth >= 16) { return "[REDACTED]"; }
-      text = text.replace(/"(?:\\.|[^"\\])*"/gu, (token, offset) => {
-        const decoded = JSON.parse(token);
-        if (/^\s*:/u.test(text.slice(offset + token.length))) {
-          const key = JSON.stringify(decoded);
-          return `${key}:0`.match(SECRET_PATTERN) ? key : token;
-        }
-        const cleaned = sanitizeText(decoded, depth + 1);
-        return cleaned === decoded ? token : JSON.stringify(cleaned);
-      });
+      decoded = JSON.parse(token);
     } catch (error) {
       if (!(error instanceof SyntaxError)) { throw error; }
+      return token;
     }
-  }
+    if (/^\s*:/u.test(text.slice(offset + token.length))) {
+      return credentialJsonKey(token) ?? token;
+    }
+    const cleaned = sanitizeText(decoded, depth + 1);
+    return cleaned === decoded ? token : JSON.stringify(cleaned);
+  });
   return text
     .replace(HEADER_SECRET_PATTERN, "$1[REDACTED]")
     .replace(SECRET_PATTERN, "$1[REDACTED]")
@@ -482,6 +490,7 @@ function createCollector(path) {
   let capturedBytes = 0;
   let totalBytes = 0;
   let remainder = "";
+  let pendingCredentialPrefix = "";
   let oversizedLine = false;
   let oversizedLines = 0;
   let truncated = false;
@@ -498,6 +507,23 @@ function createCollector(path) {
   let total = null;
   let suites = null;
   let durationMs = null;
+
+  const sanitizeCollectedLine = (line, omitted) => {
+    if (omitted) {
+      pendingCredentialPrefix = "";
+      return "[Oversized output line omitted by the capture limit]";
+    }
+    if (pendingCredentialPrefix && line.trim()) {
+      const prefix = pendingCredentialPrefix;
+      pendingCredentialPrefix = "";
+      return sanitize(`${prefix}${line}`).slice(prefix.length);
+    }
+    const sanitized = sanitize(line);
+    const dangling = sanitized.match(/("(?:\\.|[^"\\])*")\s*:\s*$/u);
+    const key = dangling && credentialJsonKey(dangling[1]);
+    if (key) { pendingCredentialPrefix = `${key}:`; }
+    return sanitized;
+  };
 
   const appendSanitized = (value) => {
     if (capturedBytes >= MAX_CAPTURE_BYTES_PER_STREAM) {
@@ -604,9 +630,7 @@ function createCollector(path) {
     remainder = lines.pop() ?? "";
     for (const line of lines) {
       const omitted = oversizedLine || line.length > MAX_LINE_CHARACTERS;
-      const sanitizedLine = omitted
-        ? "[Oversized output line omitted by the capture limit]"
-        : sanitize(line);
+      const sanitizedLine = sanitizeCollectedLine(line, omitted);
       if (omitted) {
         oversizedLines += 1;
       }
@@ -622,9 +646,7 @@ function createCollector(path) {
 
   const finish = () => {
     if (remainder || oversizedLine) {
-      const sanitizedLine = oversizedLine
-        ? "[Oversized output line omitted by the capture limit]"
-        : sanitize(remainder);
+      const sanitizedLine = sanitizeCollectedLine(remainder, oversizedLine);
       if (oversizedLine) {
         oversizedLines += 1;
       }

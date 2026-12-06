@@ -136,12 +136,18 @@ test("structured execution keeps compact diagnostics and redacted evidence", asy
             `console.log(${JSON.stringify('{"Acc\\u0065ssKey":"encoded-access-private-value"}')});`,
             `console.log(${JSON.stringify(JSON.stringify('{"Account\\u004bey":"encoded-nested-private-value"}'))});`,
             `console.log(${JSON.stringify("https://reviewer:url-tab-private-value\t@example.invalid")});`,
+            `console.log(${JSON.stringify('{\n  "Account\\u004bey": "pretty-account-private-value"\n}')});`,
+            `console.log(${JSON.stringify('{\n  "Acc\\u0065ssKey":\n    "split-access-private-value"\n}')});`,
+            `console.log(${JSON.stringify('{"password":"quote-prefix\\"json-tail-private-value"}')});`,
+            `console.log(${JSON.stringify('password="quote-prefix\\"plain-tail-private-value"')});`,
             "console.log('# tests 116');",
             "console.log('# pass 114');",
             "console.log('# fail 1');",
             "console.log('# cancelled 1');",
             "console.log('# skipped 0');",
             "console.error('error TS1234: expected value');",
+            `process.stdout.write(${JSON.stringify('{\n  "Acc\\u0065ssKey":\n\n')});`,
+            `setTimeout(() => process.stdout.write(${JSON.stringify('  "chunk-access-private-value"\n}\n')}), 20);`,
             "process.exitCode=2;"
           ].join("")
         ]
@@ -202,7 +208,7 @@ test("structured execution keeps compact diagnostics and redacted evidence", asy
     );
     assert.doesNotMatch(
       stdoutEvidence,
-      /super-secret-value|bearer-secret-value|json-secret-value|encoded-account-private-value|encoded-access-private-value|encoded-nested-private-value|url-tab-private-value/
+      /super-secret-value|bearer-secret-value|json-secret-value|encoded-account-private-value|encoded-access-private-value|encoded-nested-private-value|url-tab-private-value|pretty-account-private-value|split-access-private-value|chunk-access-private-value|json-tail-private-value|plain-tail-private-value/
     );
     assert.match(stdoutEvidence, /token=\[REDACTED\]/);
     assert.match(stdoutEvidence, /Authorization: \[REDACTED\]/);
@@ -225,7 +231,7 @@ test("oversized lines remain bounded and never expose partial credentials", asyn
       reuse: false,
       timeoutSeconds: 5,
       command: process.execPath,
-      commandArgs: ["-e", "process.stdout.write('token='+ 'x'.repeat(300000));console.log('\\n# tests 1\\n# pass 1')"]
+      commandArgs: ["-e", "console.log('\"AccountKey\":');process.stdout.write('token='+ 'x'.repeat(300000));console.log('\\n# tests 1\\n# pass 1')"]
     }, { stdout: output.stream, stderr: output.stream });
     assert.equal(status, 0);
     assert.match(output.text(), /Oversized output lines omitted: 1/);
@@ -233,6 +239,7 @@ test("oversized lines remain bounded and never expose partial credentials", asyn
     const evidenceDirectory = output.text().match(/^Evidence: (.+)$/mu)[1];
     const evidence = readFileSync(join(evidenceDirectory, "stdout.log"), "utf8");
     assert.doesNotMatch(evidence, /token=|xxxxxxxx/);
+    assert.match(evidence, /# tests 1\n# pass 1/u);
     assert.ok(Buffer.byteLength(evidence) < 1000);
   } finally {
     rmSync(repository, { recursive: true, force: true });
