@@ -83,6 +83,26 @@ export function* validJsonStringTokens(value) {
   }
 }
 
+function precedingHeaderSetter(value, index) {
+  index--;
+  const skipWhitespace = () => {
+    while (index >= 0 && /\s/u.test(value[index])) { index--; }
+  };
+  skipWhitespace();
+  if (value[index--] !== "(") { return ""; }
+  skipWhitespace();
+  const end = index + 1;
+  let characters = 0;
+  while (index >= 0 && /[a-z]/iu.test(value[index])) {
+    if (++characters > 16) { return ""; }
+    index--;
+  }
+  const method = value.slice(index + 1, end);
+  if (!/^(?:set|append|setRequestHeader)$/iu.test(method)) { return ""; }
+  skipWhitespace();
+  return value[index] === "." ? `.${method}(` : "";
+}
+
 export function hasUnsafeSerializedText(value, isUnsafe, depth = 0) {
   value = value.replace(/^[+-](?![+-])/gmu, "");
   const separator = /\s*(?:\]\s*)?[:=]/uy;
@@ -97,8 +117,7 @@ export function hasUnsafeSerializedText(value, isUnsafe, depth = 0) {
     const suffix = separator.exec(value)?.[0];
     if (suffix && isUnsafe(`${JSON.stringify(decoded)}${suffix}`)) { return true; }
     comma.lastIndex = end;
-    const setter = value.slice(Math.max(0, cursor - 128), cursor)
-      .match(/\.\s*(?:set|append|setRequestHeader)\s*\(\s*$/iu)?.[0];
+    const setter = precedingHeaderSetter(value, cursor);
     if (setter && comma.exec(value) && isUnsafe(`${setter}${JSON.stringify(decoded)},`)) { return true; }
     if (cursor >= copiedThrough) {
       canonical.push(value.slice(copiedThrough, cursor), `"${decoded}"`);

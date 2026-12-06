@@ -204,6 +204,9 @@ including fail-closed continuation state when its parsing budget is exhausted.
 Classification removes single added/deleted-line diff markers so a key and
 separator on different patch lines remain connected. Output formatting is
 unchanged; omitted command chunks strip a marker only at the physical line start.
+Escaped header-setter keys retain context across long intervening whitespace:
+classification scans backward over the already bounded input instead of
+silently truncating the call prefix. Only the three existing setter names match.
 Ordinary descriptions of key handling remain readable. Empty authorization
 function Jest mocks remain reviewable with LF or CRLF before the final object
 brace; argument-bearing mocks, chained mocks and actual header values remain

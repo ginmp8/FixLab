@@ -138,6 +138,8 @@ test("authorization source identifiers are reviewable without exposing authoriza
     '@@ -1 +1 @@\n+const value = "unfinished\n+{"Acc\\u0065ssKey":"synthetic-private-value"}',
     `Recorded "unfinished\n${'\\"'.repeat(32)}{"Account\\u004bey":"synthetic-private-value"}`,
     '+  "Account\\u004bey"\n+  : "synthetic-private-value"',
+    `Recorded "change: headers.set(${" ".repeat(127)}"Authorizatio\\u006e", "synthetic-private-value");`,
+    `Recorded "change: headers.${" ".repeat(200)}append(${" ".repeat(200)}"Authorizatio\\u006e", "synthetic-private-value");`,
     "https://reviewer:synthetic-private-value\t@example.invalid",
     "https://reviewer:\nsynthetic-private-value\"tail@example.invalid/path",
     "https://reviewer:\nsynthetic-private-value'tail@example.invalid/path",
@@ -150,7 +152,7 @@ test("authorization source identifiers are reviewable without exposing authoriza
       assert.ok(hidden.blockedReasons.includes("sensitive-content"));
       assert.doesNotMatch(hidden.details, /synthetic-private-value/u);
       assert.equal(hidden.details.includes(encoded), false);
-      if (diff.includes("\n+  :")) {
+      if (diff.includes("\n+  :") || diff.startsWith('Recorded "change: headers.')) {
         const guarded = fixture();
         const id = randomUUID();
         guarded.bridge.receive({ ...hidden, id });
