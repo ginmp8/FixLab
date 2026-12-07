@@ -950,7 +950,9 @@ show committed edits even on partial failures. Audit metadata is persisted in
 job snapshots and exposed through a read-only job/instance-bound endpoint.
 Truncation and unavailable coverage are explicit. Stored event schemas remain
 strict, but historical path hints that become unsafe are omitted without
-discarding the event or preventing dashboard restoration.
+discarding the event or preventing dashboard restoration. Job history resolves
+its checkout-local Git storage independently of cache fingerprints, so an
+unavailable content fingerprint disables cache reuse without hiding saved jobs.
 Dashboard polling serializes audit reads with a ten-second timeout and aborts
 stale requests when closing the panel or changing its pinned selection.
 

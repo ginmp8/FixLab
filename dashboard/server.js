@@ -4155,8 +4155,11 @@ export function createDashboardServer({
   const metricsPath = cacheContext
     ? join(dirname(cacheContext.cachePath), "dashboard-metrics.json")
     : null;
-  const dashboardHistoryPath = cacheContext
-    ? join(dirname(cacheContext.cachePath), "dashboard-jobs.json")
+  const historyGitDirectory = existsSync(join(resolvedRepository, profileRelativePath))
+    ? runGit(resolvedRepository, ["rev-parse", "--absolute-git-dir"])
+    : null;
+  const dashboardHistoryPath = historyGitDirectory
+    ? join(historyGitDirectory, "fixlab", "dashboard-jobs.json")
     : null;
   const loadedMetrics = readMetrics(metricsPath);
   let metricsRecords = loadedMetrics.records;
