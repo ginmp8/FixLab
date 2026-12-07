@@ -844,7 +844,9 @@ captured job to save its manifest, events and validation statuses locally.
 Capture is off by default and cannot reconstruct older events. It excludes
 raw tool bodies, source/code blocks, non-allowlisted command arguments, browser
 state, private URLs and hidden reasoning; it does not enable native debug logs
-or promise a complete transcript. Review ZIPs before sharing.
+or promise a complete transcript. Structured-data suffixes, including browser
+state embedded in prose, are omitted rather than attempting to preserve their
+individual fields. Excerpts may be heavily reduced. Review ZIPs before sharing.
 
 Private capture files live under the checkout-specific Git directory in
 `fixlab/diagnostics`. Each job retains at most 1000 events and 256 KiB, with

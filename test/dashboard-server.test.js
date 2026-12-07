@@ -4956,6 +4956,7 @@ test("opt-in diagnostic ZIPs retain redacted SDK excerpts and audit identity wit
     assert.equal(input.diagnostics, true);
     input.onDiagnostic({ kind: "prompt", text: "Inspect this feature. token=synthetic-secret" });
     input.onDiagnostic({ kind: "response", text: "Result: https://private.example.test/path person@example.test\n~~~js\nconst privateValue = 'fenced-source-sentinel';\n~~~\n\n    const privateValue = 'indented-source-sentinel';" });
+    input.onDiagnostic({ kind: "response", text: 'Saved browser state: {"cookies":[{"name":"session","value":"cookie-payload-sentinel","domain":".example.test"}],"origins":[]}' });
     input.onAudit(auditToolEvent({ type: "tool.execution_start", data: {
       toolCallId: "diagnostic-check", toolName: "powershell", arguments: { command: "npm test", path: "src/example.js" }
     } }, repository));
@@ -4983,9 +4984,9 @@ test("opt-in diagnostic ZIPs retain redacted SDK excerpts and audit identity wit
     assert.equal(JSON.parse(entries.get("manifest.json")).jobId, state.job.id);
     assert.match(entries.get("events.jsonl"), /npm test/);
     assert.match(entries.get("events.jsonl"), /example\.js/);
-    assert.doesNotMatch(archive.toString(), /synthetic-secret|private\.example|person@example|private-result-sentinel|source-sentinel/);
+    assert.doesNotMatch(archive.toString(), /synthetic-secret|private\.example|person@example|private-result-sentinel|source-sentinel|cookie-payload-sentinel/);
     assert.doesNotMatch(readFileSync(join(repository, ".git", "fixlab", "diagnostics", `${state.job.id}.json`), "utf8"),
-      /source-sentinel/);
+      /source-sentinel|cookie-payload-sentinel/);
     assert.equal((await fetch(`${current.url}${query}`, { headers: { Origin: "https://foreign.example.test" } })).status, 403);
     assert.equal((await jsonRequest(current.url, `/api/job/diagnostics?jobId=${randomUUID()}&instanceId=${state.instanceId}`)).response.status, 404);
     const profilePath = join(repository, ".github", "fixlab", "repository-profile.json");
@@ -5045,6 +5046,18 @@ test("diagnostic storage is bounded and rejects tampering or symlinked export ro
       if (!code.endsWith("source-sentinel") || !code.startsWith("~~~")) {
         assert.match(text, /Safe summary remains/, code);
       }
+    }
+    for (const state of [
+      '{"cookies":[{"name":"session","value":"browser-state-sentinel"}],"origins":[]}',
+      '{\n"cookies": [\n{"name":"session","value":"browser-state-sentinel"}\n]\n}',
+      '{"coo\\u006bies":[{"name":"session","value":"browser-state-sentinel"}]}',
+      '[{"name":"session","value":"browser-state-sentinel"}]',
+      'cookies:\n- name: session\n  value: browser-state-sentinel',
+      'localStorage: [{"name":"session","value":"browser-state-sentinel"}]'
+    ]) {
+      const text = diagnosticText(`Safe summary remains. Saved browser state: ${state}`);
+      assert.doesNotMatch(text, /browser-state-sentinel/, state);
+      assert.match(text, /Safe summary remains/, state);
     }
   } finally {
     rmSync(repository, { recursive: true, force: true });

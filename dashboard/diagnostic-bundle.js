@@ -46,6 +46,8 @@ export function diagnosticText(value) {
   }
   redactor.finish();
   const cleaned = lines.join("\n")
+    .replace(/(?:[{}]|\[(?=\s*(?:[{"'0-9]|true\b|false\b|null\b))|\b(?:cookies|origins|localStorage|sessionStorage|storageState)\s*["']?\s*:)[\s\S]*$/iu,
+      "[Structured or private-state content omitted]")
     .replace(/```[\s\S]*?(?:```|$)/gu, "[Code block omitted]")
     .replace(/(?:https?|wss?):\/\/[^\s"'<>]+/giu, "[URL omitted]")
     .replace(/\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/giu, "[Identity omitted]")

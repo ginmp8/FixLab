@@ -976,6 +976,9 @@ postmortem capture for subsequent SDK executions. It records redacted, bounded
 prompt/assistant excerpts and the validated tool audit stream, not raw CLI debug
 logs, arbitrary command arguments, tool response bodies, source code, hidden
 reasoning or browser state. The original CLI/SDK log level remains unchanged.
+Markdown code forms are omitted before redaction. Structured data is omitted
+from its first delimiter or browser-state key through the rest of the excerpt,
+regardless of prose prefixes, rather than retaining individual payload fields.
 Capture is private to the checkout's Git directory, rejects symbolic links and
 hard-linked files, and is limited to 20 job captures, 1000 events and 256 KiB per
 job. Old events are dropped with a visible count. Storage failures are explicit,
