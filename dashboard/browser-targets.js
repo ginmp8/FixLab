@@ -1,4 +1,4 @@
-import { realpathSync } from "node:fs";
+import { lstatSync, realpathSync } from "node:fs";
 import { dirname, resolve, sep } from "node:path";
 import { configuredValidationEnvironments, validateTargetEnvironment } from "./validation-environments.js";
 
@@ -8,9 +8,13 @@ function normalizedStatePath(path, workingDirectory) {
   const suffix = [];
   for (;;) {
     try {
-      return resolve(realpathSync(parent), ...suffix).replaceAll("\\", "/").toLowerCase();
+      const canonical = resolve(realpathSync(parent), ...suffix).replaceAll("\\", "/");
+      return process.platform === "win32" ? canonical.toLowerCase() : canonical;
     } catch (error) {
       if (error.code !== "ENOENT") { throw error; }
+      if (lstatSync(parent, { throwIfNoEntry: false })?.isSymbolicLink()) {
+        throw new Error("Authentication state has an unresolvable symbolic link.");
+      }
       const next = dirname(parent);
       if (next === parent) { throw error; }
       suffix.unshift(parent.slice(next.length).replace(/^[\\/]/u, ""));
@@ -38,6 +42,9 @@ export function configuredBrowserTargets(profile, repository = process.cwd()) {
   }
   const workingDirectory = resolve(repository, profile.browserAutomation.workingDirectory ??
     profile.applications?.frontend?.workingDirectory ?? ".");
+  const canonicalWorkingDirectory = normalizedStatePath(".", workingDirectory);
+  const stateRoot = canonicalWorkingDirectory.endsWith("/")
+    ? canonicalWorkingDirectory : `${canonicalWorkingDirectory}/`;
   const statePaths = localStatePaths.map(path => normalizedStatePath(path, workingDirectory));
   const normalizedTargets = {};
   for (const [id, target] of Object.entries(targets)) {
@@ -65,6 +72,9 @@ export function configuredBrowserTargets(profile, repository = process.cwd()) {
       throw new Error("Hosted browser targets require repository-contained authentication status paths.");
     }
     for (const path of target.statusPaths.map(path => normalizedStatePath(path, workingDirectory))) {
+      if (path === canonicalWorkingDirectory || !path.startsWith(stateRoot)) {
+        throw new Error("Hosted authentication status paths must remain contained within their working directory.");
+      }
       if (statePaths.some(existing => overlaps(path, existing))) {
         throw new Error("Hosted authentication status paths must be separate from local and other target state.");
       }

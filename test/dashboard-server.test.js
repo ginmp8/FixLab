@@ -4964,6 +4964,40 @@ test("hosted browser targets preserve local defaults and reject unsafe configura
   assert.throws(() => configuredBrowserTargets(malformed), /array of strings/);
 });
 
+test("hosted browser targets reject escaping state ancestors before missing files are created", () => {
+  const repository = createRepository();
+  const workingDirectory = join(repository, "browser");
+  const linkType = process.platform === "win32" ? "junction" : "dir";
+  mkdirSync(workingDirectory);
+  const profile = validProfile();
+  profile.browserAutomation.workingDirectory = "browser";
+  profile.browserAutomation.targets = {
+    "hosted-dev": { environment: "dev", url: "https://portal.dev.example.test/",
+      statusPaths: ["state-link/new/state.json"] }
+  };
+  try {
+    for (const name of process.platform === "win32" ? ["browser-outside"] : ["browser-outside", "Browser"]) {
+      const outside = join(repository, name);
+      mkdirSync(outside);
+      const link = join(workingDirectory, "state-link");
+      symlinkSync(outside, link, linkType);
+      assert.throws(() => configuredBrowserTargets(profile, repository), /contained.*working directory/);
+      mkdirSync(join(outside, "new"));
+      writeFileSync(join(outside, "new", "state.json"), "{}");
+      assert.throws(() => configuredBrowserTargets(profile, repository), /contained.*working directory/);
+      rmSync(link, { recursive: true });
+    }
+    symlinkSync(join(repository, "missing-state"), join(workingDirectory, "state-link"), linkType);
+    assert.throws(() => configuredBrowserTargets(profile, repository), /unresolvable symbolic link/);
+    rmSync(join(workingDirectory, "state-link"), { recursive: true });
+    mkdirSync(join(workingDirectory, "owned-state"));
+    symlinkSync(join(workingDirectory, "owned-state"), join(workingDirectory, "state-link"), linkType);
+    assert.equal(configuredBrowserTargets(profile, repository)["hosted-dev"].environment, "dev");
+  } finally {
+    rmSync(repository, { recursive: true, force: true });
+  }
+});
+
 test("hosted browser-only jobs pin the requested deployed target and deny writes or local startup", async () => {
   const repository = createRepository();
   const profile = validProfile();

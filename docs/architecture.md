@@ -931,7 +931,9 @@ checks. A deployed baseline cannot prove unpublished code or another PR commit.
 Optional `browserAutomation.targets` supplies at most eight named HTTPS
 non-production origins. Each target declares an approved `environment`, root
 `url` and repository-contained `statusPaths` separate from local and other
-target authentication. `dataSafety.productionAllowed` must be false. Dashboard
+target authentication. Canonical existing ancestors must stay within the browser
+working directory even when state files do not exist; dangling symbolic links
+are rejected before authentication. `dataSafety.productionAllowed` must be false. Dashboard
 `browserTarget` selection is admitted only for `playwright-only` and that exact
 environment. Authentication proof, browser ownership, saved jobs and compiled
 generated journeys all use the selected target. The executor receives
