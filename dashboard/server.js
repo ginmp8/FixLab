@@ -35,7 +35,7 @@ import {
   storeScreenshots
 } from "./intake.js";
 import { formatPreflightFailure } from "./preflight.js";
-import { canonicalBrowserStatePath, configuredBrowserTargets, selectedBrowserTarget } from "./browser-targets.js";
+import { browserAuthenticationProtectedPaths, configuredBrowserTargets, selectedBrowserTarget } from "./browser-targets.js";
 import { appendAuditEvent, AUDIT_NOTICE, retainedExecutionAudit, validateAuditEvent } from "./execution-audit.js";
 import { buildDiagnosticBundle, createDiagnosticCapture, validateDiagnosticEvent } from "./diagnostic-bundle.js";
 import { createSessionRegistry } from "./sessions.js";
@@ -5501,14 +5501,8 @@ ${validation.gates.some(gate => gate.liveTestPhase) ? "- Staged DEV validation: 
         return;
       }
       try {
-        const profile = loadRepositoryProfile(resolvedRepository);
-        const browser = profile.browserAutomation ?? {};
-        const workingDirectory = resolve(resolvedRepository, browser.workingDirectory ??
-          profile.applications?.frontend?.workingDirectory ?? ".");
-        const protectedPaths = [
-          ...(browser.authentication?.statusPaths ?? []),
-          ...Object.values(configuredBrowserTargets(profile, resolvedRepository)).flatMap(target => target.statusPaths)
-        ].map(path => canonicalBrowserStatePath(path, workingDirectory));
+        const protectedPaths = browserAuthenticationProtectedPaths(
+          loadRepositoryProfile(resolvedRepository), resolvedRepository);
         const archive = buildDiagnosticBundle(resolvedRepository, job, protectedPaths);
         response.writeHead(200, {
           "Content-Type": "application/zip",
@@ -5539,7 +5533,8 @@ ${validation.gates.some(gate => gate.liveTestPhase) ? "- Staged DEV validation: 
       try {
         sendJson(response, 200, {
           instanceId: sessions.id, jobId: job.id, repository: resolvedRepository,
-          ...retainedExecutionAudit(job.executionAudit, resolvedRepository),
+          ...retainedExecutionAudit(job.executionAudit, resolvedRepository,
+            browserAuthenticationProtectedPaths(loadRepositoryProfile(resolvedRepository), resolvedRepository)),
           notice: AUDIT_NOTICE
         });
       } catch (error) {

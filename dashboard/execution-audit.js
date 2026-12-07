@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { lstatSync } from "node:fs";
+import { lstatSync, realpathSync } from "node:fs";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import { safeRuntimeText } from "./runtime-requests.js";
 
@@ -27,7 +27,7 @@ function relativeSourcePath(value, repository) {
 function sourcePath(value, repository, protectedPaths) {
   const path = relativeSourcePath(value, repository);
   if (!path) { return null; }
-  const absolute = resolve(repository, path);
+  const absolute = resolve(realpathSync(repository), path);
   if (path.split(sep).some((part) => (part.startsWith(".") && part !== ".github") ||
       privatePart.test(part) ||
       /^(?:node_modules|vendor|bin|obj|dist|build|artifacts|test-results|playwright-report)$/i.test(part))) {

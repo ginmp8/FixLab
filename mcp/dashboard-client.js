@@ -3,6 +3,8 @@ import { realpathSync } from "node:fs";
 import { conversationOperations } from "../dashboard/conversation-operations.js";
 import { canonicalExecutionRepository } from "../dashboard/executor-lease.js";
 import { AUDIT_NOTICE, retainedExecutionAudit } from "../dashboard/execution-audit.js";
+import { browserAuthenticationProtectedPaths } from "../dashboard/browser-targets.js";
+import { loadRepositoryProfile } from "../dashboard/intake.js";
 
 const operationTimeoutMs = 7260000;
 
@@ -76,7 +78,8 @@ export async function dashboardAudit(args) {
     throw new Error("Audit does not match the requested dashboard, job and repository.");
   }
   return {
-    audit: { ...retainedExecutionAudit({ events: result.events, dropped: result.dropped }, repository), notice: AUDIT_NOTICE },
+    audit: { ...retainedExecutionAudit({ events: result.events, dropped: result.dropped }, repository,
+      browserAuthenticationProtectedPaths(loadRepositoryProfile(repository), repository)), notice: AUDIT_NOTICE },
     selection: { repository, port: args.port, instanceId: args.instanceId, jobId: args.jobId },
     dashboardUrl: `http://127.0.0.1:${args.port}/?auditJobId=${args.jobId}&auditInstanceId=${args.instanceId}`
   };

@@ -24,12 +24,14 @@ export function diagnosticText(value) {
   if (typeof value !== "string" || value.length > 65536) {
     return "[Oversized or unavailable content omitted]";
   }
+  if (/\\(?:u[0-9a-f]{4}|x[0-9a-f]{2})/iu.test(value)) {
+    return "[Encoded content omitted]";
+  }
   const lines = [];
   const redactor = createCommandOutputRedactor(line => lines.push(line));
   let fence = null;
   for (const line of value.split(/\r?\n/u)) {
-    const markdown = line.replace(/^(?: {0,3}>[ \t]?)+/u, "")
-      .replace(/^ {0,3}(?:[-+*]|\d+[.)])[ \t]+/u, "");
+    const markdown = line.replace(/^(?:(?: {0,3}>[ \t]?)|(?: {0,3}(?:[-+*]|\d+[.)])[ \t]))+/u, "");
     const marker = /^\s*(`{3,}|~{3,})/u.exec(markdown)?.[1];
     if (fence) {
       if (marker?.[0] === fence[0] && marker.length >= fence.length && markdown.trim() === marker) {

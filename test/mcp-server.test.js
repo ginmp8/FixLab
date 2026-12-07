@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -10,6 +10,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { dashboardAudit, dashboardControl, dashboardConversation } from "../mcp/dashboard-client.js";
 import { randomUUID } from "node:crypto";
+import { auditToolEvent } from "../dashboard/execution-audit.js";
 
 const server = fileURLToPath(new URL("../mcp/server.js", import.meta.url));
 
@@ -94,6 +95,13 @@ test("MCP audit reads the exact historical job without posting, changing workspa
   const repository = mkdtempSync(join(tmpdir(), "fixlab-mcp-audit-"));
   const instanceId = randomUUID();
   const jobId = randomUUID();
+  const profileDirectory = join(repository, ".github", "fixlab");
+  mkdirSync(profileDirectory, { recursive: true });
+  const profilePath = join(profileDirectory, "repository-profile.json");
+  writeFileSync(profilePath, JSON.stringify({ browserAutomation: { authentication: { statusPaths: [] } } }));
+  const event = auditToolEvent({ type: "tool.execution_start", data: {
+    toolCallId: "historical-source", toolName: "read_file", arguments: { path: "src/example.js" }
+  } }, repository);
   let raw = false;
   const methods = [];
   const dashboard = createServer((request, response) => {
@@ -104,7 +112,7 @@ test("MCP audit reads the exact historical job without posting, changing workspa
       assert.equal(query.get("instanceId"), instanceId);
       assert.equal(query.get("jobId"), jobId);
       response.end(JSON.stringify({ instanceId, jobId, repository,
-        events: raw ? [{ rawResult: "private-result-sentinel" }] : [],
+        events: raw ? [{ rawResult: "private-result-sentinel" }] : [event],
         dropped: 0, notice: "untrusted notice is not propagated" }));
     } else {
       response.end(JSON.stringify({ repository, instanceId, job: { id: randomUUID(), status: "running" },
@@ -120,6 +128,13 @@ test("MCP audit reads the exact historical job without posting, changing workspa
       params: { name: "fixlab_dashboard_audit", arguments: args } });
     assert.equal(result.result.structuredContent.selection.jobId, jobId);
     assert.doesNotMatch(JSON.stringify(result.result), /untrusted notice/);
+    assert.match(JSON.stringify(result.result), /example\.js/);
+    mkdirSync(join(repository, "src"));
+    symlinkSync(join(repository, "src"), join(repository, "state-alias"), process.platform === "win32" ? "junction" : "dir");
+    writeFileSync(profilePath, JSON.stringify({ browserAutomation: { authentication: { statusPaths: ["state-alias/example.js"] } } }));
+    const protectedResult = await dashboardAudit(args);
+    assert.equal(protectedResult.audit.events.length, 1);
+    assert.deepEqual(protectedResult.audit.events[0].paths, []);
     await assert.rejects(dashboardAudit({ ...args, instanceId: randomUUID() }), /instance changed/);
     raw = true;
     await assert.rejects(dashboardAudit(args), /unsafe execution audit/);

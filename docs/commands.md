@@ -846,7 +846,8 @@ raw tool bodies, source/code blocks, non-allowlisted command arguments, browser
 state, private URLs and hidden reasoning; it does not enable native debug logs
 or promise a complete transcript. Structured-data suffixes, including browser
 state embedded in prose, are omitted rather than attempting to preserve their
-individual fields. Excerpts may be heavily reduced. Review ZIPs before sharing.
+individual fields. Unicode/hex-escaped excerpts are omitted rather than decoded.
+Excerpts may be heavily reduced. Review ZIPs before sharing.
 
 Private capture files live under the checkout-specific Git directory in
 `fixlab/diagnostics`. Each job retains at most 1000 events and 256 KiB, with

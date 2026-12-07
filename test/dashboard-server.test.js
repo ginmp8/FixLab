@@ -4957,6 +4957,10 @@ test("opt-in diagnostic ZIPs retain redacted SDK excerpts and audit identity wit
     input.onDiagnostic({ kind: "prompt", text: "Inspect this feature. token=synthetic-secret" });
     input.onDiagnostic({ kind: "response", text: "Result: https://private.example.test/path person@example.test\n~~~js\nconst privateValue = 'fenced-source-sentinel';\n~~~\n\n    const privateValue = 'indented-source-sentinel';" });
     input.onDiagnostic({ kind: "response", text: 'Saved browser state: {"cookies":[{"name":"session","value":"cookie-payload-sentinel","domain":".example.test"}],"origins":[]}' });
+    input.onDiagnostic({ kind: "response", text: '- > ~~~js\n  > const value = "nested-source-sentinel";\n  > ~~~' });
+    input.onDiagnostic({ kind: "response", text: JSON.stringify('{"cookies":[{"value":"encoded-cookie-payload-sentinel"}]}')
+      .replaceAll("{", "\\u007b").replaceAll("}", "\\u007d")
+      .replaceAll("[", "\\u005b").replaceAll("]", "\\u005d") });
     input.onAudit(auditToolEvent({ type: "tool.execution_start", data: {
       toolCallId: "diagnostic-check", toolName: "powershell", arguments: { command: "npm test", path: "src/example.js" }
     } }, repository));
@@ -4996,6 +5000,9 @@ test("opt-in diagnostic ZIPs retain redacted SDK excerpts and audit identity wit
     const protectedExport = await fetch(`${current.url}${query}`);
     assert.equal(protectedExport.status, 200);
     assert.doesNotMatch(Buffer.from(await protectedExport.arrayBuffer()).toString(), /example\.js/);
+    const protectedAudit = await jsonRequest(current.url, `/api/job/audit?jobId=${state.job.id}&instanceId=${state.instanceId}`);
+    assert.equal(protectedAudit.response.status, 200);
+    assert.doesNotMatch(JSON.stringify(protectedAudit.body), /example\.js/);
     await current.dashboard.close();
     restored = await startDashboard(repository, () => { assert.fail("Export must not launch work."); }, undefined, { runtime: "copilot" });
     const fresh = (await jsonRequest(restored.url, "/api/status")).body;
@@ -5039,6 +5046,8 @@ test("diagnostic storage is bounded and rejects tampering or symlinked export ro
       "\tsource-sentinel",
       "  \tsource-sentinel",
       "> ~~~js\n> source-sentinel\n> ~~~",
+      "- > ~~~js\n  > source-sentinel\n  > ~~~",
+      "> - > ~~~js\n>   > source-sentinel\n>   > ~~~",
       "- ~~~js\n  source-sentinel\n  ~~~"
     ]) {
       const text = diagnosticText(`${code}\nSafe summary remains.`);
@@ -5053,11 +5062,14 @@ test("diagnostic storage is bounded and rejects tampering or symlinked export ro
       '{"coo\\u006bies":[{"name":"session","value":"browser-state-sentinel"}]}',
       '[{"name":"session","value":"browser-state-sentinel"}]',
       'cookies:\n- name: session\n  value: browser-state-sentinel',
-      'localStorage: [{"name":"session","value":"browser-state-sentinel"}]'
+      'localStorage: [{"name":"session","value":"browser-state-sentinel"}]',
+      JSON.stringify('{"cookies":[{"value":"browser-state-sentinel"}]}')
+        .replaceAll("{", "\\u007b").replaceAll("}", "\\u007d")
+        .replaceAll("[", "\\u005b").replaceAll("]", "\\u005d")
     ]) {
       const text = diagnosticText(`Safe summary remains. Saved browser state: ${state}`);
       assert.doesNotMatch(text, /browser-state-sentinel/, state);
-      assert.match(text, /Safe summary remains/, state);
+      assert.match(text, /Safe summary remains|Encoded content omitted/, state);
     }
   } finally {
     rmSync(repository, { recursive: true, force: true });

@@ -23,6 +23,20 @@ export function canonicalBrowserStatePath(path, workingDirectory) {
   }
 }
 
+export function browserAuthenticationProtectedPaths(profile, repository) {
+  const browser = profile.browserAutomation ?? {};
+  const local = browser.authentication?.statusPaths ?? [];
+  if (!Array.isArray(local) || local.some(path => typeof path !== "string")) {
+    throw new Error("Authentication status paths must be an array of strings.");
+  }
+  const workingDirectory = resolve(repository, browser.workingDirectory ??
+    profile.applications?.frontend?.workingDirectory ?? ".");
+  return [
+    ...local,
+    ...Object.values(configuredBrowserTargets(profile, repository)).flatMap(target => target.statusPaths)
+  ].map(path => canonicalBrowserStatePath(path, workingDirectory));
+}
+
 function overlaps(a, b) {
   return a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
 }
