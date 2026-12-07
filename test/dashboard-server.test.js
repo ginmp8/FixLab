@@ -4955,7 +4955,7 @@ test("opt-in diagnostic ZIPs retain redacted SDK excerpts and audit identity wit
     launches += 1;
     assert.equal(input.diagnostics, true);
     input.onDiagnostic({ kind: "prompt", text: "Inspect this feature. token=synthetic-secret" });
-    input.onDiagnostic({ kind: "response", text: "Result: https://private.example.test/path person@example.test" });
+    input.onDiagnostic({ kind: "response", text: "Result: https://private.example.test/path person@example.test\n~~~js\nconst privateValue = 'fenced-source-sentinel';\n~~~\n\n    const privateValue = 'indented-source-sentinel';" });
     input.onAudit(auditToolEvent({ type: "tool.execution_start", data: {
       toolCallId: "diagnostic-check", toolName: "powershell", arguments: { command: "npm test", path: "src/example.js" }
     } }, repository));
@@ -4983,7 +4983,9 @@ test("opt-in diagnostic ZIPs retain redacted SDK excerpts and audit identity wit
     assert.equal(JSON.parse(entries.get("manifest.json")).jobId, state.job.id);
     assert.match(entries.get("events.jsonl"), /npm test/);
     assert.match(entries.get("events.jsonl"), /example\.js/);
-    assert.doesNotMatch(archive.toString(), /synthetic-secret|private\.example|person@example|private-result-sentinel/);
+    assert.doesNotMatch(archive.toString(), /synthetic-secret|private\.example|person@example|private-result-sentinel|source-sentinel/);
+    assert.doesNotMatch(readFileSync(join(repository, ".git", "fixlab", "diagnostics", `${state.job.id}.json`), "utf8"),
+      /source-sentinel/);
     assert.equal((await fetch(`${current.url}${query}`, { headers: { Origin: "https://foreign.example.test" } })).status, 403);
     assert.equal((await jsonRequest(current.url, `/api/job/diagnostics?jobId=${randomUUID()}&instanceId=${state.instanceId}`)).response.status, 404);
     const profilePath = join(repository, ".github", "fixlab", "repository-profile.json");
@@ -5027,6 +5029,23 @@ test("diagnostic storage is bounded and rejects tampering or symlinked export ro
     assert.throws(() => buildDiagnosticBundle(repository, { id }), /symbolic links/);
     assert.doesNotMatch(diagnosticText("```js\nconst privateValue = 'source-sentinel';\n```\nAuthorization: Bearer synthetic-secret\nhttps://private.example.test/"),
       /source-sentinel|synthetic-secret|private\.example/);
+    for (const code of [
+      "~~~js\nsource-sentinel\n~~~",
+      "~~~~js\n~~~\nsource-sentinel\n~~~~",
+      "````js\n```\nsource-sentinel\n````",
+      "~~~js\nsource-sentinel",
+      "    source-sentinel",
+      "\tsource-sentinel",
+      "  \tsource-sentinel",
+      "> ~~~js\n> source-sentinel\n> ~~~",
+      "- ~~~js\n  source-sentinel\n  ~~~"
+    ]) {
+      const text = diagnosticText(`${code}\nSafe summary remains.`);
+      assert.doesNotMatch(text, /source-sentinel/, code);
+      if (!code.endsWith("source-sentinel") || !code.startsWith("~~~")) {
+        assert.match(text, /Safe summary remains/, code);
+      }
+    }
   } finally {
     rmSync(repository, { recursive: true, force: true });
   }

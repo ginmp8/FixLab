@@ -26,7 +26,24 @@ export function diagnosticText(value) {
   }
   const lines = [];
   const redactor = createCommandOutputRedactor(line => lines.push(line));
-  for (const line of value.split(/\r?\n/u)) { redactor.write(line); }
+  let fence = null;
+  for (const line of value.split(/\r?\n/u)) {
+    const markdown = line.replace(/^(?: {0,3}>[ \t]?)+/u, "")
+      .replace(/^ {0,3}(?:[-+*]|\d+[.)])[ \t]+/u, "");
+    const marker = /^\s*(`{3,}|~{3,})/u.exec(markdown)?.[1];
+    if (fence) {
+      if (marker?.[0] === fence[0] && marker.length >= fence.length && markdown.trim() === marker) {
+        fence = null;
+      }
+      continue;
+    }
+    if (marker) {
+      fence = marker;
+      redactor.write("[Code block omitted]");
+      continue;
+    }
+    redactor.write(/^(?: {4}| {0,3}\t)/u.test(markdown) ? "[Code block omitted]" : line);
+  }
   redactor.finish();
   const cleaned = lines.join("\n")
     .replace(/```[\s\S]*?(?:```|$)/gu, "[Code block omitted]")
