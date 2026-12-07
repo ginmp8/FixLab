@@ -2,7 +2,7 @@ import { lstatSync, realpathSync } from "node:fs";
 import { dirname, resolve, sep } from "node:path";
 import { configuredValidationEnvironments, validateTargetEnvironment } from "./validation-environments.js";
 
-function normalizedStatePath(path, workingDirectory) {
+export function canonicalBrowserStatePath(path, workingDirectory) {
   const absolute = resolve(workingDirectory, path.replaceAll("\\", sep).replaceAll("/", sep));
   let parent = absolute;
   const suffix = [];
@@ -42,10 +42,10 @@ export function configuredBrowserTargets(profile, repository = process.cwd()) {
   }
   const workingDirectory = resolve(repository, profile.browserAutomation.workingDirectory ??
     profile.applications?.frontend?.workingDirectory ?? ".");
-  const canonicalWorkingDirectory = normalizedStatePath(".", workingDirectory);
+  const canonicalWorkingDirectory = canonicalBrowserStatePath(".", workingDirectory);
   const stateRoot = canonicalWorkingDirectory.endsWith("/")
     ? canonicalWorkingDirectory : `${canonicalWorkingDirectory}/`;
-  const statePaths = localStatePaths.map(path => normalizedStatePath(path, workingDirectory));
+  const statePaths = localStatePaths.map(path => canonicalBrowserStatePath(path, workingDirectory));
   const normalizedTargets = {};
   for (const [id, target] of Object.entries(targets)) {
     if (!/^[a-z][a-z0-9-]{0,31}$/u.test(id) || id === "local" ||
@@ -71,7 +71,7 @@ export function configuredBrowserTargets(profile, repository = process.cwd()) {
           /[\u0000-\u001f]|^[\\/]|:|(?:^|[\\/])\.\.(?:[\\/]|$)/u.test(path))) {
       throw new Error("Hosted browser targets require repository-contained authentication status paths.");
     }
-    for (const path of target.statusPaths.map(path => normalizedStatePath(path, workingDirectory))) {
+    for (const path of target.statusPaths.map(path => canonicalBrowserStatePath(path, workingDirectory))) {
       if (path === canonicalWorkingDirectory || !path.startsWith(stateRoot)) {
         throw new Error("Hosted authentication status paths must remain contained within their working directory.");
       }

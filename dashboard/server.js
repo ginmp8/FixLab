@@ -35,8 +35,9 @@ import {
   storeScreenshots
 } from "./intake.js";
 import { formatPreflightFailure } from "./preflight.js";
-import { configuredBrowserTargets, selectedBrowserTarget } from "./browser-targets.js";
+import { canonicalBrowserStatePath, configuredBrowserTargets, selectedBrowserTarget } from "./browser-targets.js";
 import { appendAuditEvent, AUDIT_NOTICE, retainedExecutionAudit, validateAuditEvent } from "./execution-audit.js";
+import { buildDiagnosticBundle, createDiagnosticCapture, validateDiagnosticEvent } from "./diagnostic-bundle.js";
 import { createSessionRegistry } from "./sessions.js";
 import { inspectBrowserProfileOwnership } from "./browser-ownership.js";
 import { canonicalExecutionRepository, createExecutorLease, waitForExecutorLease } from "./executor-lease.js";
@@ -681,6 +682,7 @@ function dashboardSnapshot(job) {
   return {
     id: job.id,
     executionAudit: job.executionAudit ?? { events: [], dropped: 0 },
+    diagnosticsCaptured: job.diagnosticsCaptured === true,
     request: safePersistedSummary(job.request),
     requestType: job.requestType,
     model: job.model,
@@ -2197,6 +2199,7 @@ function createExecutor({ command, packageRoot, buildInvocation, defaultModel = 
     model,
     mode,
     reportOnly = false,
+    diagnostics = false,
     usage,
     inputTokenLimit,
     toolApprovalMode = "ask",
@@ -2212,7 +2215,8 @@ function createExecutor({ command, packageRoot, buildInvocation, defaultModel = 
     onOutput,
     onUsage = () => {},
     onRuntimeRequests = () => {},
-    onAudit = () => {}
+    onAudit = () => {},
+    onDiagnostic = () => {}
   }) => {
     if (reportOnly && !native) {
       const error = new Error("This CLI executor cannot enforce tool-free reporting; no correction was started.");
@@ -2251,7 +2255,7 @@ function createExecutor({ command, packageRoot, buildInvocation, defaultModel = 
       invocation = {
         args: [join(packageRoot, "dashboard", "copilot-session.js")],
         input: JSON.stringify({
-          type: "start", packageRoot, repository, prompt, sessionId, resume, usage, mode, reportOnly, inputTokenLimit, toolApprovalMode, protectedPaths, fileAccess, dashboardPort, targetEnvironment, testMutationMode, selectedTestMutationMode, allowPostRequests, postWriteApproval,
+          type: "start", packageRoot, repository, prompt, sessionId, resume, usage, mode, reportOnly, diagnostics, inputTokenLimit, toolApprovalMode, protectedPaths, fileAccess, dashboardPort, targetEnvironment, testMutationMode, selectedTestMutationMode, allowPostRequests, postWriteApproval,
           model: model ?? defaultModel,
           additionalDirs: [
             ...linkedDependencyDirectories(repository), ...artifactDirectories, ...runtimeDirectories
@@ -2319,6 +2323,8 @@ function createExecutor({ command, packageRoot, buildInvocation, defaultModel = 
             onUsage(nativeUsage);
           } else if (message.type === "audit") {
             onAudit(validateAuditEvent(message.event, repository, protectedPaths));
+          } else if (message.type === "diagnostic" && diagnostics === true) {
+            onDiagnostic(validateDiagnosticEvent(message.event));
           } else if (message.type === "output" && typeof message.text === "string" &&
               ["stdout", "stderr"].includes(message.stream)) {
             onOutput(message.stream, message.text);
@@ -2516,6 +2522,7 @@ function publicJob(job) {
   }
   return {
     id: job.id,
+    diagnosticsCaptured: job.diagnosticsCaptured === true,
     request: job.request,
     requestType: job.requestType,
     engineeringSummary: job.engineeringSummary ?? null,
@@ -3864,6 +3871,7 @@ export function createDashboardServer({
   model = "",
   publicDirectory = join(packageRoot, "dashboard", "public"),
   executor = createRuntimeExecutor({ packageRoot, runtime, model }),
+  diagnostics = false,
   workItemLoader = createAzureDevOpsLoader(),
   ticketClient,
   browserOpener = openLocalUrl,
@@ -3880,6 +3888,9 @@ export function createDashboardServer({
   workspaceSetup = restoreJobWorktree
 }) {
   const resolvedRepository = resolve(repository);
+  if (typeof diagnostics !== "boolean" || (diagnostics && runtime !== "copilot")) {
+    throw new Error("Opt-in diagnostic capture requires the native Copilot runtime.");
+  }
   const defaultModel = validateCopilotModel(model, runtime);
   let currentJob = null;
   let activeHandle = null;
@@ -3979,7 +3990,7 @@ export function createDashboardServer({
       }
       if (workspaceServers.size >= 8) { throw new Error("Eight owned workspaces are already open; no existing work was interrupted."); }
       const dashboard = createDashboardServer({
-        repository: receipt.repository, packageRoot, runtime, model, executor, preflight, browserOpener, browserOwnership,
+        repository: receipt.repository, packageRoot, runtime, model, executor, diagnostics, preflight, browserOpener, browserOwnership,
         workspaceServers, ownsWorkspaceServers: false, workspaceHostState, assignedWorkspace: receipt, workspaceSetup
       });
       workspace = { dashboard, ready: dashboard.listen({ port: 0 }) };
@@ -4024,7 +4035,7 @@ export function createDashboardServer({
         throw new Error("This host already owns eight additional repository workspaces.");
       }
       const dashboard = createDashboardServer({
-        repository: root, packageRoot, runtime, model, executor, preflight, browserOpener, browserOwnership,
+        repository: root, packageRoot, runtime, model, executor, diagnostics, preflight, browserOpener, browserOwnership,
         workspaceServers, ownsWorkspaceServers: false, workspaceHostState
       });
       workspace = { dashboard, ready: dashboard.listen({ port: 0 }) };
@@ -4537,6 +4548,8 @@ export function createDashboardServer({
     let resolveIdleCompletion;
     let leaseMetadataError = null;
     let handle;
+    const capture = diagnostics ? createDiagnosticCapture(resolvedRepository, job.id, protectedPaths) : null;
+    if (capture) { job.diagnosticsCaptured = true; }
     const lease = executorLease.acquire(job.id);
     const pauseForPermission = () => {
       if (!job.permissionRequest || job.permissionStopRequested) {
@@ -4756,6 +4769,10 @@ ${validation.gates.some(gate => gate.liveTestPhase) ? "- Staged DEV validation: 
         postWriteApproval: job.postWriteApproval ?? undefined,
         protectedPaths,
         mode: job.mode,
+        diagnostics,
+        onDiagnostic(event) {
+          capture?.record(validateDiagnosticEvent(event));
+        },
         onUsage(usage) {
           job.usage = usage;
           job.lastActivityAt = new Date().toISOString();
@@ -4764,6 +4781,7 @@ ${validation.gates.some(gate => gate.liveTestPhase) ? "- Staged DEV validation: 
         onAudit(event) {
           job.executionAudit ??= { events: [], dropped: 0 };
           appendAuditEvent(job.executionAudit, event, resolvedRepository, protectedPaths);
+          capture?.record({ kind: "tool", audit: job.executionAudit.events.at(-1) });
           job.lastActivityAt = new Date().toISOString();
           armIdleWatchdog();
           recordJobMetric(job);
@@ -5463,6 +5481,46 @@ ${validation.gates.some(gate => gate.liveTestPhase) ? "- Staged DEV validation: 
         history: dashboardHistory(),
         historyWarning: dashboardHistoryWarning
       });
+      return;
+    }
+
+    if (request.method === "GET" && requestUrl.pathname === "/api/job/diagnostics") {
+      if (request.headers.host !== `127.0.0.1:${server.address().port}` ||
+          request.headers.origin || request.headers["sec-fetch-site"] === "cross-site") {
+        sendJson(response, 403, { error: "Diagnostic exports require the owning loopback dashboard." });
+        return;
+      }
+      if (requestUrl.searchParams.get("instanceId") !== sessions.id) {
+        sendJson(response, 409, { error: "The dashboard instance changed. Refresh before exporting diagnostics." });
+        return;
+      }
+      const job = [currentJob, ...queuedJobs, ...heldJobs, ...completedJobs, ...persistedJobs]
+        .find(candidate => candidate?.id === requestUrl.searchParams.get("jobId"));
+      if (!job?.diagnosticsCaptured) {
+        sendJson(response, 404, { error: "No opt-in diagnostics were captured for this job. Earlier history cannot be reconstructed." });
+        return;
+      }
+      try {
+        const profile = loadRepositoryProfile(resolvedRepository);
+        const browser = profile.browserAutomation ?? {};
+        const workingDirectory = resolve(resolvedRepository, browser.workingDirectory ??
+          profile.applications?.frontend?.workingDirectory ?? ".");
+        const protectedPaths = [
+          ...(browser.authentication?.statusPaths ?? []),
+          ...Object.values(configuredBrowserTargets(profile, resolvedRepository)).flatMap(target => target.statusPaths)
+        ].map(path => canonicalBrowserStatePath(path, workingDirectory));
+        const archive = buildDiagnosticBundle(resolvedRepository, job, protectedPaths);
+        response.writeHead(200, {
+          "Content-Type": "application/zip",
+          "Content-Disposition": `attachment; filename="fixlab-diagnostics-${job.id}.zip"`,
+          "Content-Length": archive.length,
+          "Cache-Control": "no-store",
+          "X-Content-Type-Options": "nosniff"
+        });
+        response.end(archive);
+      } catch {
+        sendJson(response, 409, { error: "Diagnostic capture is missing or unsafe to export. Review local diagnostic storage; no files were exported." });
+      }
       return;
     }
 

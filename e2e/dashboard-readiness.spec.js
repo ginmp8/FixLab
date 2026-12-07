@@ -3440,7 +3440,8 @@ test("job audit button and chat fallback link show the pinned trail without muta
   const posts = [];
   page.on("request", request => { if (request.method() === "POST") { posts.push(request.url()); } });
   const job = { id: randomUUID(), request: "Audit a synthetic source change",
-    mode: "fix-and-validate", status: "running", stages: {}, bugs: [], activity: [], logs: [] };
+    mode: "fix-and-validate", status: "running", stages: {}, bugs: [], activity: [], logs: [],
+    diagnosticsCaptured: true };
   await mockChatWorkspace(page, { job });
   const event = { timestamp: "2026-01-01T00:00:00.000Z", tool: "edit",
     phase: "completed", status: "failed", command: null, committedEdits: true, paths: ["src\\example.js"] };
@@ -3463,6 +3464,9 @@ test("job audit button and chat fallback link show the pinned trail without muta
     concurrentReads -= 1;
   });
   await page.goto(baseUrl);
+  const diagnostics = page.getByRole("link", { name: "Download diagnostics ZIP", exact: true });
+  await expect(diagnostics).toHaveAttribute("href",
+    `/api/job/diagnostics?jobId=${job.id}&instanceId=workspace-owner`);
   await page.getByRole("button", { name: "View audit trail", exact: true }).click();
   await expect(page.locator("#job-audit-dialog")).toBeVisible();
   await expect(page.locator("#job-audit-events")).toContainText("completed: failed");

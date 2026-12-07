@@ -916,6 +916,7 @@ test("SDK output preserves final messages and cumulative usage on resume", async
   const output = [];
   const usageSnapshots = [];
   const audit = [];
+  const diagnostics = [];
   const client = {
     async start() {},
     async resumeSession() {
@@ -940,10 +941,13 @@ test("SDK output preserves final messages and cumulative usage on resume", async
   };
   await runCopilotSession({
     resume: true,
+    diagnostics: true,
+    prompt: "Inspect this synthetic feature. token=synthetic-secret-value",
     usage: { inputTokens: 100, cachedInputTokens: 20, cacheWriteTokens: 3, outputTokens: 10 }
   }, {
     client, ask() {}, output: (stream, text) => output.push(text),
     onAudit: (event) => audit.push(event),
+    onDiagnostic: event => diagnostics.push(event),
     onUsage(usage) { usageSnapshots.push(usage); }
   });
   assert.equal(output[0], "Final message without streaming.");
@@ -953,6 +957,13 @@ test("SDK output preserves final messages and cumulative usage on resume", async
   assert.doesNotMatch(output.join(""), /Tokens\s+\u2191/);
   assert.deepEqual(audit.map(event => event.phase), ["started", "completed"]);
   assert.doesNotMatch(JSON.stringify(audit), /private-query-sentinel|private-result-sentinel/);
+  assert.deepEqual(diagnostics.map(event => event.kind), ["prompt", "response"]);
+  assert.match(diagnostics[1].text, /Final message without streaming/);
+  assert.doesNotMatch(JSON.stringify(diagnostics), /synthetic-secret-value|private-query-sentinel|private-result-sentinel/);
+  await runCopilotSession({ resume: true, prompt: "Default capture remains off." }, {
+    client, ask() {}, output() {},
+    onDiagnostic() { assert.fail("Diagnostics must not be emitted without opt-in."); }
+  });
 });
 
 test("SDK extension discovery retains the official bootstrap within owned containment", async () => {

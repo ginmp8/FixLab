@@ -18,6 +18,7 @@ import { createPublicationPermissions, publicationCommand } from "./publication-
 import { createNonProductionPostAccess } from "./dev-post.js";
 import { clearBrowserPostEnvironment, startBrowserPostBridge } from "./browser-post.js";
 import { auditToolEvent } from "./execution-audit.js";
+import { diagnosticText } from "./diagnostic-bundle.js";
 
 export function extensionLaunchProvider(bootstrap) {
   return {
@@ -61,6 +62,7 @@ export async function createCopilotClient(config) {
 }
 
 export async function runCopilotSession(config, { client, ask, output, onUsage = () => {}, onAudit = () => {},
+  onDiagnostic = () => {},
   publicationContext = async (verify) => {
     if (!Number.isInteger(config.dashboardPort) || config.dashboardPort < 1 || config.dashboardPort > 65535) {
       throw new Error("Publication consent requires the owning dashboard.");
@@ -297,6 +299,9 @@ export async function runCopilotSession(config, { client, ask, output, onUsage =
         streamed = true;
         output("stdout", event.data.deltaContent);
       } else if (event.type === "assistant.message") {
+        if (config.diagnostics === true) {
+          onDiagnostic({ kind: "response", text: diagnosticText(event.data.content) });
+        }
         if (!streamed && event.data.content) {
           output("stdout", event.data.content);
         }
@@ -341,14 +346,18 @@ export async function runCopilotSession(config, { client, ask, output, onUsage =
     if (budgetReached) {
       throw budgetError();
     }
-    const interrupted = await Promise.race([
-      session.sendAndWait({ prompt: config.prompt +
+    const prompt = config.prompt +
         (reportOnly ? "" : `\n\n${NATIVE_RUNTIME_REVIEW_GUIDANCE}`) + (browserPost
         ? "\nBrowser POST integration: a private job-bound relay is inherited by runtime child processes. In a reviewed Node/Playwright business-request guard, import process.env.FIXLAB_BROWSER_POST_HELPER and call forwardApprovedBrowserPost(route, { environment: the selected environment, purpose: a non-sensitive test purpose }). It uses the same configured endpoint/test-record or API-base approval, authentication helper and failure revocation as the POST tool. Never print or persist FIXLAB_BROWSER_POST_* values. Do not copy tokens or browser state. Keep authentication, read-only query guards and unapproved mutations separate. Inherit the executor environment when starting the reviewed runner; do not create approval contract files. Response data stays private in browser memory; report only sanitized status and focused assertions. HTTP success alone does not prove persistence." +
           (postAccess.browserRequest
             ? ` This ${config.targetEnvironment.toUpperCase()} job also supports complete read/write browser journeys through forwardApprovedBrowserRequest from the same helper: ${postAccess.browserMethods.join(", ")} only within the exact reviewed dataSafety.${config.targetEnvironment.toLowerCase()}Write ${["dev-base", "ppe-base"].includes(config.postWriteApproval?.mode) ? "API bases" : "origins"}. Route only approved business requests through it, not identity, portal assets or unrelated APIs. DEV GET reads retain their existing read-only guards. Concurrent browser requests are serialized without replay. Use actual response data privately for scenario and persistence assertions; do not stop at HTTP status or claim all scenarios passed without running them. Preserve configured read-only and authentication guards outside this explicit grant.`
             : "")
-        : "") }, 24 * 60 * 60 * 1000).then(() => false),
+        : "");
+    if (config.diagnostics === true) {
+      onDiagnostic({ kind: "prompt", text: diagnosticText(prompt) });
+    }
+    const interrupted = await Promise.race([
+      session.sendAndWait({ prompt }, 24 * 60 * 60 * 1000).then(() => false),
       budget.then(() => true)
     ]);
     if (interrupted || budgetReached) {
@@ -400,6 +409,7 @@ async function main() {
           output: (stream, text) => emit({ type: "output", stream, text }),
           onUsage: (usage) => emit({ type: "usage", usage }),
           onAudit: (event) => emit({ type: "audit", event }),
+          onDiagnostic: (event) => emit({ type: "diagnostic", event }),
           ask(request) {
             if (pending.size >= MAX_RUNTIME_REQUESTS) {
               return Promise.reject(new Error("Too many pending runtime requests."));

@@ -1218,6 +1218,7 @@ summaryDialog.addEventListener("close", () => {
   summaryButton.focus();
 });
 const auditButton = document.querySelector("#job-audit-open");
+const diagnosticsDownload = document.querySelector("#job-diagnostics-download");
 const auditDialog = document.querySelector("#job-audit-dialog");
 const auditEvents = document.querySelector("#job-audit-events");
 const auditNotice = document.querySelector("#job-audit-notice");
@@ -1763,6 +1764,12 @@ function renderJob(job, currentActiveJob = job) {
   summaryButton.disabled = !job;
   auditButton.disabled = !job;
   auditButton.hidden = !job;
+  diagnosticsDownload.hidden = !job?.diagnosticsCaptured;
+  if (job?.diagnosticsCaptured) {
+    diagnosticsDownload.href = `/api/job/diagnostics?jobId=${encodeURIComponent(job.id)}&instanceId=${encodeURIComponent(dashboardInstanceId)}`;
+  } else {
+    diagnosticsDownload.removeAttribute("href");
+  }
   if (summaryDialog.open) {renderSummary();}
   currentJobFullscreen.disabled = !currentActiveJob;
   currentJobFullscreen.hidden = !currentActiveJob;

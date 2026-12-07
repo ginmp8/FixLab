@@ -1540,6 +1540,17 @@ test("dashboard rejects unknown options before starting", () => {
   assert.match(result.stderr, /unknown dashboard option/);
 });
 
+test("dashboard diagnostics requires explicit Copilot capture rather than stop or Agency", () => {
+  for (const [args, expected] of [
+    [["--diagnostics", "--stop"], /cannot be combined/],
+    [["--diagnostics", "--runtime", "agency"], /requires --runtime copilot/]
+  ]) {
+    const result = run(["dashboard", ...args], process.cwd());
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, expected);
+  }
+});
+
 async function verifyDashboardActivation(prepareRequested) {
   const repository = mkdtempSync(join(tmpdir(), "fixlab-cli-dashboard-example-"));
   const port = await availableLoopbackPort();
@@ -1575,7 +1586,7 @@ async function verifyDashboardActivation(prepareRequested) {
     rejectStarted = rejectStart;
   });
   const child = spawn(process.execPath, [
-    cli, "dashboard", repository, "--port", String(port),
+    cli, "dashboard", repository, "--port", String(port), "--runtime", "copilot", "--diagnostics",
     ...(prepareRequested ? ["--prepare", "--yes"] : [])
   ], {
     cwd: repository, stdio: ["ignore", "pipe", "pipe"]

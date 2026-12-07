@@ -128,7 +128,7 @@ Usage:
   fixlab watch-review [repository] --ticket <id>
   fixlab watch-recover [repository] --ticket <id> --decision <accept|retry|leave> --review-token <value> --yes
   fixlab validate [repository] --pr <number> [--runtime <agency|copilot>] [--model <model>]
-  fixlab dashboard [repository] [--prepare [--yes]] [--port <number>] [--open|--no-open] [--keep-awake-minutes <minutes>] [--stop] [--runtime <agency|copilot>] [--model <model>]
+  fixlab dashboard [repository] [--prepare [--yes]] [--port <number>] [--open|--no-open] [--keep-awake-minutes <minutes>] [--diagnostics] [--stop] [--runtime <agency|copilot>] [--model <model>]
   fixlab chat [repository] [--port <number>] [--runtime <agency|copilot>] [--model <model>]
   fixlab keep-awake --minutes <minutes>
   fixlab --help
@@ -1418,8 +1418,13 @@ function parseDashboardArguments(args) {
   let stop = false;
   let prepareRequested = false;
   let preparationApproved = false;
+  let diagnostics = false;
   for (let index = 0; index < args.length; index += 1) {
     const argument = args[index];
+    if (argument === "--diagnostics") {
+      diagnostics = true;
+      continue;
+    }
     if (argument === "--stop") {
       stop = true;
       continue;
@@ -1480,6 +1485,9 @@ function parseDashboardArguments(args) {
   if (preparationApproved && !prepareRequested) {
     return { error: "dashboard --yes requires --prepare" };
   }
+  if (stop && diagnostics) {
+    return { error: "dashboard --diagnostics cannot be combined with --stop" };
+  }
   return {
     repository: resolveRepository(repositoryArgument),
     port,
@@ -1487,7 +1495,8 @@ function parseDashboardArguments(args) {
     keepAwakeMinutes,
     stop,
     prepareRequested,
-    preparationApproved
+    preparationApproved,
+    diagnostics
   };
 }
 
@@ -1969,8 +1978,13 @@ async function dashboard(
   keepAwakeMinutes = 0,
   model = "",
   prepareRequested = false,
-  preparationApproved = false
+  preparationApproved = false,
+  diagnostics = false
 ) {
+  if (diagnostics && runtime !== "copilot") {
+    console.error("dashboard --diagnostics requires --runtime copilot");
+    return 1;
+  }
   if (!existsSync(join(repository, profileRelativePath)) &&
       lstatSync(join(repository, profileExampleRelativePath), { throwIfNoEntry: false })) {
     initializeProfile(repository);
@@ -2011,6 +2025,7 @@ async function dashboard(
     packageRoot,
     runtime,
     model,
+    diagnostics,
     preflight: runJobPreflight,
     shutdownToken,
     onShutdown: () => close?.()
@@ -2026,6 +2041,9 @@ async function dashboard(
   console.log(`FixLab dashboard: ${address.url}`);
   console.log(`Repository: ${repository}`);
   console.log(`Runtime: ${runtime}`);
+  if (diagnostics) {
+    console.log("Opt-in diagnostics enabled: redacted bounded excerpts, not a complete transcript. Review ZIP exports before sharing.");
+  }
   if (model) {
     console.log(`Model: ${model}`);
   }
@@ -2595,7 +2613,8 @@ async function main(args) {
       parsed.keepAwakeMinutes,
       runtimeArguments.model,
       parsed.prepareRequested,
-      parsed.preparationApproved
+      parsed.preparationApproved,
+      parsed.diagnostics
     );
   }
 

@@ -8,6 +8,7 @@ import {
   mkdtempSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   symlinkSync,
   utimesSync,
@@ -59,6 +60,7 @@ import { compactControlResult, conversationOperations } from "../dashboard/conve
 import { runJobPreflight } from "../dashboard/preflight.js";
 import { configuredBrowserTargets, selectedBrowserTarget } from "../dashboard/browser-targets.js";
 import { auditToolEvent } from "../dashboard/execution-audit.js";
+import { buildDiagnosticBundle, createDiagnosticCapture, diagnosticText } from "../dashboard/diagnostic-bundle.js";
 import { ticketAutomationPlan, watchTickets } from "../dashboard/ticket-automation.js";
 
 const packageRoot = new URL("..", import.meta.url).pathname.replace(
@@ -4880,6 +4882,7 @@ test("job audit trail is read-only, identity-bound and retained across dashboard
   let launches = 0;
   const executor = input => {
     launches += 1;
+    assert.equal(input.diagnostics, false);
     for (const event of [
       { type: "tool.execution_start", data: { toolCallId: "source-read", toolName: "view",
         arguments: { path: join(repository, "src", "example.js") } } },
@@ -4903,6 +4906,9 @@ test("job audit trail is read-only, identity-bound and retained across dashboard
     assert.equal(audit.response.status, 200, audit.body.error);
     assert.equal(audit.body.events.length, 2);
     assert.equal(audit.body.events[1].tool, "view");
+    assert.equal((await jsonRequest(first.url,
+      `/api/job/diagnostics?jobId=${created.body.job.id}&instanceId=${conversation.instanceId}`)).response.status, 404);
+    assert.equal(existsSync(join(repository, ".git", "fixlab", "diagnostics")), false);
     assert.doesNotMatch(JSON.stringify(audit.body), /private-source-sentinel/);
     assert.equal(launches, 1, "viewing audit never executes or resumes work");
     const unknown = await jsonRequest(first.url, `/api/job/audit?jobId=${randomUUID()}&instanceId=${conversation.instanceId}`);
@@ -4922,6 +4928,106 @@ test("job audit trail is read-only, identity-bound and retained across dashboard
     assert.equal(launches, 1);
   } finally {
     await (second?.dashboard ?? first.dashboard).close();
+    rmSync(repository, { recursive: true, force: true });
+  }
+});
+
+function diagnosticZipEntries(archive) {
+  const entries = new Map();
+  let offset = 0;
+  while (archive.readUInt32LE(offset) === 0x04034b50) {
+    const size = archive.readUInt32LE(offset + 18);
+    const nameLength = archive.readUInt16LE(offset + 26);
+    const extraLength = archive.readUInt16LE(offset + 28);
+    const start = offset + 30 + nameLength + extraLength;
+    entries.set(archive.subarray(offset + 30, offset + 30 + nameLength).toString(),
+      archive.subarray(start, start + size).toString());
+    offset = start + size;
+  }
+  assert.equal(archive.readUInt32LE(offset), 0x02014b50);
+  return entries;
+}
+
+test("opt-in diagnostic ZIPs retain redacted SDK excerpts and audit identity without job replay", async () => {
+  const repository = createGitRepository();
+  let launches = 0;
+  const current = await startDashboard(repository, input => {
+    launches += 1;
+    assert.equal(input.diagnostics, true);
+    input.onDiagnostic({ kind: "prompt", text: "Inspect this feature. token=synthetic-secret" });
+    input.onDiagnostic({ kind: "response", text: "Result: https://private.example.test/path person@example.test" });
+    input.onAudit(auditToolEvent({ type: "tool.execution_start", data: {
+      toolCallId: "diagnostic-check", toolName: "powershell", arguments: { command: "npm test", path: "src/example.js" }
+    } }, repository));
+    input.onAudit(auditToolEvent({ type: "tool.execution_complete", data: {
+      toolCallId: "diagnostic-check", success: true, result: { content: "private-result-sentinel" }
+    } }, repository));
+    return { completion: new Promise(() => {}) };
+  }, undefined, { runtime: "copilot", diagnostics: true });
+  let restored;
+  try {
+    const created = await jsonRequest(current.url, "/api/jobs", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ request: "Inspect this synthetic feature.", mode: "validate-only" })
+    });
+    assert.equal(created.response.status, 202, created.body.error);
+    assert.equal(created.body.job.diagnosticsCaptured, true);
+    const state = (await jsonRequest(current.url, "/api/status")).body;
+    const query = `/api/job/diagnostics?jobId=${state.job.id}&instanceId=${state.instanceId}`;
+    const response = await fetch(`${current.url}${query}`);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("content-type"), "application/zip");
+    const archive = Buffer.from(await response.arrayBuffer());
+    const entries = diagnosticZipEntries(archive);
+    assert.deepEqual([...entries.keys()], ["manifest.json", "events.jsonl", "validation.json"]);
+    assert.equal(JSON.parse(entries.get("manifest.json")).jobId, state.job.id);
+    assert.match(entries.get("events.jsonl"), /npm test/);
+    assert.match(entries.get("events.jsonl"), /example\.js/);
+    assert.doesNotMatch(archive.toString(), /synthetic-secret|private\.example|person@example|private-result-sentinel/);
+    assert.equal((await fetch(`${current.url}${query}`, { headers: { Origin: "https://foreign.example.test" } })).status, 403);
+    assert.equal((await jsonRequest(current.url, `/api/job/diagnostics?jobId=${randomUUID()}&instanceId=${state.instanceId}`)).response.status, 404);
+    const profilePath = join(repository, ".github", "fixlab", "repository-profile.json");
+    const profile = JSON.parse(readFileSync(profilePath, "utf8"));
+    profile.browserAutomation.authentication.statusPaths = ["src/example.js"];
+    writeFileSync(profilePath, JSON.stringify(profile));
+    const protectedExport = await fetch(`${current.url}${query}`);
+    assert.equal(protectedExport.status, 200);
+    assert.doesNotMatch(Buffer.from(await protectedExport.arrayBuffer()).toString(), /example\.js/);
+    await current.dashboard.close();
+    restored = await startDashboard(repository, () => { assert.fail("Export must not launch work."); }, undefined, { runtime: "copilot" });
+    const fresh = (await jsonRequest(restored.url, "/api/status")).body;
+    assert.equal((await fetch(`${restored.url}${query}`)).status, 409);
+    assert.equal((await fetch(`${restored.url}/api/job/diagnostics?jobId=${state.job.id}&instanceId=${fresh.instanceId}`)).status, 200);
+    assert.equal(launches, 1);
+  } finally {
+    await (restored?.dashboard ?? current.dashboard).close();
+    rmSync(repository, { recursive: true, force: true });
+  }
+});
+
+test("diagnostic storage is bounded and rejects tampering or symlinked export roots", () => {
+  const repository = createGitRepository();
+  const id = randomUUID();
+  const root = join(repository, ".git", "fixlab", "diagnostics");
+  try {
+    const capture = createDiagnosticCapture(repository, id);
+    for (let index = 0; index < 85; index += 1) {
+      capture.record({ kind: "response", text: "Synthetic response. ".repeat(190) });
+    }
+    const entries = diagnosticZipEntries(buildDiagnosticBundle(repository, { id }));
+    assert.ok(JSON.parse(entries.get("manifest.json")).droppedEvents > 0);
+    assert.ok(Buffer.byteLength(readFileSync(join(root, `${id}.json`))) <= 256 * 1024);
+    const file = join(root, `${id}.json`);
+    const data = JSON.parse(readFileSync(file, "utf8"));
+    data.rawResponse = "private-sentinel";
+    writeFileSync(file, JSON.stringify(data));
+    assert.throws(() => buildDiagnosticBundle(repository, { id }), /invalid metadata/);
+    renameSync(root, `${root}-saved`);
+    symlinkSync(`${root}-saved`, root, process.platform === "win32" ? "junction" : "dir");
+    assert.throws(() => buildDiagnosticBundle(repository, { id }), /symbolic links/);
+    assert.doesNotMatch(diagnosticText("```js\nconst privateValue = 'source-sentinel';\n```\nAuthorization: Bearer synthetic-secret\nhttps://private.example.test/"),
+      /source-sentinel|synthetic-secret|private\.example/);
+  } finally {
     rmSync(repository, { recursive: true, force: true });
   }
 });

@@ -971,6 +971,24 @@ model-only. A supported VS Code host renders the audit inside Copilot Chat;
 other clients use the dashboard link. This does not replace host permission
 controls or provide a full, tamper-proof system audit.
 
+`fixlab dashboard --runtime copilot --diagnostics` separately opts into local
+postmortem capture for subsequent SDK executions. It records redacted, bounded
+prompt/assistant excerpts and the validated tool audit stream, not raw CLI debug
+logs, arbitrary command arguments, tool response bodies, source code, hidden
+reasoning or browser state. The original CLI/SDK log level remains unchanged.
+Capture is private to the checkout's Git directory, rejects symbolic links and
+hard-linked files, and is limited to 20 job captures, 1000 events and 256 KiB per
+job. Old events are dropped with a visible count. Storage failures are explicit,
+not successful capture. Owned child dashboards inherit this explicit opt-in.
+The job/instance-bound diagnostics endpoint exports a local ZIP containing a
+manifest, captured JSONL events and projected validation statuses. Export
+revalidates/redacts retained content and does not execute work or upload data.
+Jobs without captured diagnostics cannot be reconstructed. Exports remain
+available after restart, but restarting without the flag does not enable new
+capture. The manifest identifies omissions; local review is required before
+sharing. This is diagnostic evidence, not proof every command or response was
+retained, and not a replacement for existing Copilot session exports.
+
 The SDK continues to load native Copilot configuration, tools and instructions,
 without a replacement system prompt or restricted tool list. FixLab supplies
 scope, safety, evidence and continuity guidance, not a separate cut-down coding

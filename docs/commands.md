@@ -832,6 +832,27 @@ The UI starts one selected-runtime job at a time
 and displays the intake, diagnosis, reproduce, fix, review, local-stack,
 live-test, and pull-request stages with polled logs.
 
+For opt-in local diagnostic ZIPs, start the Copilot dashboard with:
+
+```text
+fixlab dashboard C:\source\application --runtime copilot --diagnostics
+```
+
+Subsequent jobs capture redacted prompt/assistant excerpts, validated tool
+metadata and allowlisted command lines. Use **Download diagnostics ZIP** on a
+captured job to save its manifest, events and validation statuses locally.
+Capture is off by default and cannot reconstruct older events. It excludes
+raw tool bodies, source/code blocks, non-allowlisted command arguments, browser
+state, private URLs and hidden reasoning; it does not enable native debug logs
+or promise a complete transcript. Review ZIPs before sharing.
+
+Private capture files live under the checkout-specific Git directory in
+`fixlab/diagnostics`. Each job retains at most 1000 events and 256 KiB, with
+dropped-event counts in its manifest. After 20 job captures, review/archive the
+existing captures before starting another traced job. A restart without the
+flag stops new capture but still permits export of retained captured jobs.
+No job, authentication or upload is started by downloading a ZIP.
+
 Use `--keep-awake-minutes` to prevent system sleep temporarily while the
 dashboard is running:
 
