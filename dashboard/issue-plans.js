@@ -278,7 +278,7 @@ export function issuePlanConfiguration(repository, profile, environment, allowPr
       fixtureRevision: hash(readFileSync(fixture)), configRevision: hash(readFileSync(config)),
       dependencies: dependencies.map(file => ({ file, revision: hash(readFileSync(file)) })),
       policyRevision: hash(JSON.stringify({
-        settings, compilerRevision, environment: selected, origin: url.origin,
+        settings, compilerRevision, environment: selected, origin: url.origin, target: target?.id ?? "local",
         fixture: hash(readFileSync(fixture)), config: hash(readFileSync(config)),
         dependencies: dependencies.map(file => hash(readFileSync(file))),
         browserAutomation: profile.browserAutomation

@@ -572,7 +572,9 @@ test("hosted browser plans generate real target-bound journeys without granting 
   const f = fixture(t);
   f.profile.browserAutomation.targets = {
     "hosted-dev": { environment: "dev", url: "https://portal.dev.example.test/",
-      statusPaths: [".auth/hosted/state.json", ".auth/hosted/profile"] }
+      statusPaths: [".auth/hosted/state.json", ".auth/hosted/profile"] },
+    "hosted-dev-alt": { environment: "dev", url: "https://portal.dev.example.test/",
+      statusPaths: [".auth/hosted-alt/state.json", ".auth/hosted-alt/profile"] }
   };
   f.profile.browserAutomation.dataSafety = { productionAllowed: false };
   const hosted = issuePlanConfiguration(f.repository, f.profile, "dev", false, "hosted-dev").browser;
@@ -587,6 +589,11 @@ test("hosted browser plans generate real target-bound journeys without granting 
     assert.equal(compiled.browser.origin, hosted.origin);
     assert.equal(compiled.devWrites, false);
     assert.throws(() => compileIssuePlan(f.repository, f.profile, plan, { ...f.options, allowDevWrites: true }), /DEV writes/u);
+    process.env.FIXLAB_BROWSER_TARGET = "hosted-dev-alt";
+    assert.throws(() => compileIssuePlan(f.repository, f.profile, plan, f.options), /revision/u);
+    const alternate = issuePlanConfiguration(f.repository, f.profile, "dev", false, "hosted-dev-alt").browser;
+    const alternatePlan = { ...plan, policyRevision: alternate.policyRevision };
+    assert.equal(compileIssuePlan(f.repository, f.profile, alternatePlan, f.options).browser.target, "hosted-dev-alt");
   } finally {
     if (originalTarget === undefined) { delete process.env.FIXLAB_BROWSER_TARGET; }
     else { process.env.FIXLAB_BROWSER_TARGET = originalTarget; }
