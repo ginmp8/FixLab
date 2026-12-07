@@ -1,10 +1,10 @@
 import { request } from "node:http";
-import { realpathSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
+import { join } from "node:path";
 import { conversationOperations } from "../dashboard/conversation-operations.js";
 import { canonicalExecutionRepository } from "../dashboard/executor-lease.js";
 import { AUDIT_NOTICE, retainedExecutionAudit } from "../dashboard/execution-audit.js";
 import { browserAuthenticationProtectedPaths } from "../dashboard/browser-targets.js";
-import { loadRepositoryProfile } from "../dashboard/intake.js";
 
 const operationTimeoutMs = 7260000;
 
@@ -77,9 +77,10 @@ export async function dashboardAudit(args) {
       result.repository !== current.repository || typeof result.notice !== "string") {
     throw new Error("Audit does not match the requested dashboard, job and repository.");
   }
+  const profile = JSON.parse(readFileSync(join(repository, ".github", "fixlab", "repository-profile.json"), "utf8"));
   return {
     audit: { ...retainedExecutionAudit({ events: result.events, dropped: result.dropped }, repository,
-      browserAuthenticationProtectedPaths(loadRepositoryProfile(repository), repository)), notice: AUDIT_NOTICE },
+      browserAuthenticationProtectedPaths(profile, repository)), notice: AUDIT_NOTICE },
     selection: { repository, port: args.port, instanceId: args.instanceId, jobId: args.jobId },
     dashboardUrl: `http://127.0.0.1:${args.port}/?auditJobId=${args.jobId}&auditInstanceId=${args.instanceId}`
   };
