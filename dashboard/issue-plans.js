@@ -793,7 +793,7 @@ export async function executeBrowserPlan(repository, compiled, { runner = browse
     created.push(spec);
     let configImport = relative(dirname(config), compiled.browser.config).split(sep).join("/");
     if (!configImport.startsWith(".")) { configImport = `./${configImport}`; }
-    writeFileSync(config, `import base from ${JSON.stringify(configImport)};\nexport default { ...base, testDir: ${JSON.stringify(compiled.browser.directory)}, testMatch: ${JSON.stringify(`${name}.spec.mjs`)}, outputDir: ${JSON.stringify(output)}, projects: undefined, workers: 1, retries: 0, preserveOutput: "never", use: { ...base.use, trace: "off", screenshot: "off", video: "off" } };\n`, { flag: "wx", mode: 0o600 });
+    writeFileSync(config, `import base from ${JSON.stringify(configImport)};\nexport default { ...base, webServer: ${compiled.browser.target && compiled.browser.target !== "local" ? "undefined" : "base.webServer"}, testDir: ${JSON.stringify(compiled.browser.directory)}, testMatch: ${JSON.stringify(`${name}.spec.mjs`)}, outputDir: ${JSON.stringify(output)}, projects: undefined, workers: 1, retries: 0, preserveOutput: "never", use: { ...base.use, trace: "off", screenshot: "off", video: "off" } };\n`, { flag: "wx", mode: 0o600 });
     created.push(config);
     return await runner(cli, ["test", "--config", config, "--forbid-only", "--global-timeout", "120000",
       "--reporter", fileURLToPath(new URL("../bin/issue-plan-reporter.js", import.meta.url))],

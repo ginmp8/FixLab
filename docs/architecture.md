@@ -934,8 +934,10 @@ non-production origins. Each target declares an approved `environment`, root
 target authentication. `dataSafety.productionAllowed` must be false. Dashboard
 `browserTarget` selection is admitted only for `playwright-only` and that exact
 environment. Authentication proof, browser ownership, saved jobs and compiled
-generated journeys all use the selected target. The executor receives
-`FIXLAB_BROWSER_TARGET`; local defaults are unchanged. Hosted checks never
+Generated journeys all use the selected target. The executor receives
+`FIXLAB_BROWSER_TARGET`; local defaults are unchanged. Hosted generated
+configurations disable inherited Playwright `webServer` startup commands.
+Hosted checks never
 authorize writes or local fallback, and cannot validate unpublished changes.
 
 Native SDK tool starts and completions pass through a separate validated audit
@@ -946,7 +948,9 @@ status and SDK committed-edit paths. It excludes arguments, returned content,
 diffs, browser state, protected paths and symlink escapes. Completed events can
 show committed edits even on partial failures. Audit metadata is persisted in
 job snapshots and exposed through a read-only job/instance-bound endpoint.
-Truncation and unavailable coverage are explicit.
+Truncation and unavailable coverage are explicit. Stored event schemas remain
+strict, but historical path hints that become unsafe are omitted without
+discarding the event or preventing dashboard restoration.
 Dashboard polling serializes audit reads with a ten-second timeout and aborts
 stale requests when closing the panel or changing its pinned selection.
 

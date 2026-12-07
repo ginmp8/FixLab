@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
 import { compileIssuePlan, executeBrowserPlan, executeTracePlan, issuePlanConfiguration, issuePlanContext, normalizeTraceEvidence, SOURCE_GUIDED_ANALYSIS, verifyTracePlanApproval } from "../dashboard/issue-plans.js";
 import Reporter from "../bin/issue-plan-reporter.js";
@@ -603,7 +603,10 @@ test("hosted browser plans generate real target-bound journeys without granting 
 
 test("browser execution requires local dependencies and ignored files, and cleans only its own artifacts", async t => {
   const f = fixture(t);
-  const compiled = compileIssuePlan(f.repository, f.profile, f.browser, f.options);
+  writeFileSync(join(f.repository, "browser", "config.mjs"),
+    'export default { webServer: { command: "never-start-local", url: "http://localhost:3000" } };\n');
+  const localPlan = { ...f.browser, policyRevision: issuePlanConfiguration(f.repository, f.profile, "dev").browser.policyRevision };
+  const compiled = compileIssuePlan(f.repository, f.profile, localPlan, f.options);
   await assert.rejects(executeBrowserPlan(f.repository, compiled), /missing/u);
   const module = join(f.repository, "browser", "node_modules", "@playwright", "test");
   mkdirSync(module, { recursive: true });
@@ -622,6 +625,7 @@ test("browser execution requires local dependencies and ignored files, and clean
     assert.ok(args.includes("--forbid-only"));
     const config = args[args.indexOf("--config") + 1];
     assert.match(readFileSync(config, "utf8"), /retries: 0/u);
+    assert.equal((await import(pathToFileURL(config).href)).default.webServer.command, "never-start-local");
     assert.equal(readdirSync(compiled.browser.directory).length, 4);
     assert.equal(environment.FIXLAB_ISSUE_DEV_WRITES, "0");
     return { status: "failed", failedStep: 4, exitCode: 1 };
@@ -630,6 +634,28 @@ test("browser execution requires local dependencies and ignored files, and clean
   assert.equal(result.status, "failed");
   assert.deepEqual(readdirSync(compiled.browser.directory), ["existing.spec.mjs"]);
   assert.equal(existsSync(existing), true);
+  f.profile.browserAutomation.targets = {
+    "hosted-dev": { environment: "dev", url: "https://portal.dev.example.test/",
+      statusPaths: [".auth/hosted/state.json"] }
+  };
+  f.profile.browserAutomation.dataSafety = { productionAllowed: false };
+  const hostedPolicy = issuePlanConfiguration(f.repository, f.profile, "dev", false, "hosted-dev").browser;
+  const originalTarget = process.env.FIXLAB_BROWSER_TARGET;
+  let hosted;
+  try {
+    process.env.FIXLAB_BROWSER_TARGET = "hosted-dev";
+    hosted = compileIssuePlan(f.repository, f.profile, { ...f.browser, policyRevision: hostedPolicy.policyRevision }, f.options);
+  } finally {
+    if (originalTarget === undefined) { delete process.env.FIXLAB_BROWSER_TARGET; }
+    else { process.env.FIXLAB_BROWSER_TARGET = originalTarget; }
+  }
+  await executeBrowserPlan(f.repository, hosted, { runner: async (_cli, args, _cwd, environment) => {
+    const config = args[args.indexOf("--config") + 1];
+    assert.equal((await import(pathToFileURL(config).href)).default.webServer, undefined);
+    assert.equal(environment.FIXLAB_BROWSER_TARGET, "hosted-dev");
+    return { status: "passed", exitCode: 0 };
+  } });
+  assert.deepEqual(readdirSync(compiled.browser.directory), ["existing.spec.mjs"]);
   await assert.rejects(executeBrowserPlan(f.repository, compiled, { runner: async () => {
     throw Object.assign(new Error("Termination not confirmed"), { code: "FIXLAB_EXECUTION_NOT_QUIESCENT" });
   } }), /Termination not confirmed/u);

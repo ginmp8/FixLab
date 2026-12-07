@@ -4907,13 +4907,18 @@ test("job audit trail is read-only, identity-bound and retained across dashboard
     assert.equal(launches, 1, "viewing audit never executes or resumes work");
     const unknown = await jsonRequest(first.url, `/api/job/audit?jobId=${randomUUID()}&instanceId=${conversation.instanceId}`);
     assert.equal(unknown.response.status, 404);
+    mkdirSync(join(repository, "moved-source"));
+    symlinkSync(join(repository, "moved-source"), join(repository, "src"), process.platform === "win32" ? "junction" : "dir");
+    const changedPaths = await jsonRequest(first.url, query);
+    assert.equal(changedPaths.response.status, 200);
+    assert.deepEqual(changedPaths.body.events[0].paths, []);
     await first.dashboard.close();
     second = await startDashboard(repository, executor);
     assert.equal((await jsonRequest(second.url, query)).response.status, 409);
     const fresh = (await jsonRequest(second.url, "/api/conversation")).body;
     const restored = await jsonRequest(second.url, `/api/job/audit?jobId=${created.body.job.id}&instanceId=${fresh.instanceId}`);
     assert.equal(restored.response.status, 200, restored.body.error);
-    assert.deepEqual(restored.body.events, audit.body.events);
+    assert.deepEqual(restored.body.events, changedPaths.body.events);
     assert.equal(launches, 1);
   } finally {
     await (second?.dashboard ?? first.dashboard).close();

@@ -8,9 +8,9 @@ const maxBytes = 12 * 1024;
 const safeCommand = /^(?:npm (?:test|run [A-Za-z][A-Za-z0-9:_-]{0,48})|(?:pnpm|yarn) (?:test|build)|dotnet (?:test|build)|node --test|npx playwright test)$/;
 const privatePart = /auth|credential|secret|password|passwd|token|cookie|storage.?state|private|environment|appsettings/i;
 const sourceExtension = /\.(?:[cm]?[jt]sx?|cs|md|mdx|html|css|scss|fs|vb|go|rs|py|sh|ps1)$/i;
-export const AUDIT_NOTICE = "Actual native SDK tool events only, not assistant reasoning or a complete system audit. Command arguments, raw results, diffs, private paths and browser state are omitted. At most four permitted source paths per event are retained. Requested edits are not confirmed changes; only SDK committed-edit metadata confirms file changes.";
+export const AUDIT_NOTICE = "Actual native SDK tool events only, not assistant reasoning or a complete system audit. Command arguments, raw results, diffs, private paths and browser state are omitted. Historical path hints that are no longer safe are omitted without removing their events. At most four permitted source paths per event are retained. Requested edits are not confirmed changes; only SDK committed-edit metadata confirms file changes.";
 
-function sourcePath(value, repository, protectedPaths) {
+function relativeSourcePath(value, repository) {
   if (typeof value !== "string" || value.length > 512 ||
       !safeRuntimeText(value, 512) || /[\u0000-\u001f*?]/u.test(value)) {
     return null;
@@ -21,6 +21,13 @@ function sourcePath(value, repository, protectedPaths) {
       path.includes(":") || path.length > 180 || !sourceExtension.test(path)) {
     return null;
   }
+  return path;
+}
+
+function sourcePath(value, repository, protectedPaths) {
+  const path = relativeSourcePath(value, repository);
+  if (!path) { return null; }
+  const absolute = resolve(repository, path);
   if (path.split(sep).some((part) => (part.startsWith(".") && part !== ".github") ||
       privatePart.test(part) ||
       /^(?:node_modules|vendor|bin|obj|dist|build|artifacts|test-results|playwright-report)$/i.test(part))) {
@@ -39,6 +46,7 @@ function sourcePath(value, repository, protectedPaths) {
       if (lstatSync(parent).isSymbolicLink()) { return null; }
     } catch (error) {
       if (error.code === "ENOENT") { break; }
+      if (["EACCES", "EPERM", "ENOTDIR", "ELOOP"].includes(error.code)) { return null; }
       throw error;
     }
   }
@@ -79,7 +87,7 @@ export function auditToolEvent(event, repository, protectedPaths = []) {
   };
 }
 
-export function validateAuditEvent(value, repository, protectedPaths = []) {
+function validateAuditMetadata(value, repository) {
   const keys = ["id", "timestamp", "phase", "tool", "status", "paths", "committedEdits", "command", "detailsOmitted"];
   if (!value || Object.keys(value).some((key) => !keys.includes(key)) ||
       !/^[a-f0-9]{32}$/.test(value.id) ||
@@ -91,7 +99,7 @@ export function validateAuditEvent(value, repository, protectedPaths = []) {
       !["running", "succeeded", "failed", "unverified"].includes(value.status) ||
       (value.phase === "started") !== (value.status === "running") ||
       !Array.isArray(value.paths) || value.paths.length > 4 ||
-      value.paths.some((path) => sourcePath(path, repository, protectedPaths) !== path) ||
+      value.paths.some((path) => typeof path !== "string" || relativeSourcePath(path, repository) !== path) ||
       typeof value.committedEdits !== "boolean" || (value.committedEdits && value.phase !== "completed") ||
       !(value.command === null || (typeof value.command === "string" &&
         safeCommand.test(value.command) && safeRuntimeText(value.command, 120) && !privatePart.test(value.command))) ||
@@ -99,6 +107,14 @@ export function validateAuditEvent(value, repository, protectedPaths = []) {
     throw new Error("Invalid or unsafe execution audit metadata; raw arguments and results are not accepted.");
   }
   return { ...value, paths: [...value.paths] };
+}
+
+export function validateAuditEvent(value, repository, protectedPaths = []) {
+  const event = validateAuditMetadata(value, repository);
+  if (event.paths.some((path) => sourcePath(path, repository, protectedPaths) !== path)) {
+    throw new Error("Invalid or unsafe execution audit metadata; raw arguments and results are not accepted.");
+  }
+  return event;
 }
 
 export function appendAuditEvent(audit, value, repository, protectedPaths = []) {
@@ -126,7 +142,11 @@ export function retainedExecutionAudit(value, repository, protectedPaths = []) {
     throw new Error("Stored execution audit exceeds its metadata limits.");
   }
   return {
-    events: value.events.map((event) => validateAuditEvent(event, repository, protectedPaths)),
+    events: value.events.map((event) => {
+      const retained = validateAuditMetadata(event, repository);
+      retained.paths = retained.paths.filter((path) => sourcePath(path, repository, protectedPaths) === path);
+      return retained;
+    }),
     dropped: value.dropped
   };
 }

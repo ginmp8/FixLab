@@ -48,6 +48,12 @@ test("SDK audit events retain actual completion metadata without raw arguments, 
     arguments: { command: "curl https://private.example.test/data -H 'Authorization: Bearer secret-value'" }
   } }, repository).command, null);
   assert.throws(() => appendAuditEvent(audit, { ...start, rawResult: "unsafe" }, repository), /unsafe/);
+  assert.throws(() => retainedExecutionAudit({ events: [{ ...start, rawResult: "unsafe" }], dropped: 0 }, repository), /unsafe/);
+  assert.throws(() => retainedExecutionAudit({ events: [{ ...start, paths: [null] }], dropped: 0 }, repository), /unsafe/);
+  const newlyProtected = retainedExecutionAudit(audit, repository, [join(repository, "src")]);
+  assert.equal(newlyProtected.events.length, audit.events.length);
+  assert.deepEqual(newlyProtected.events[0].paths, []);
+  assert.throws(() => appendAuditEvent(audit, start, repository, [join(repository, "src")]), /unsafe/);
   for (let index = 0; index < 150; index += 1) { appendAuditEvent(audit, start, repository); }
   assert.ok(audit.dropped > 0);
   assert.deepEqual(retainedExecutionAudit(audit, repository), audit);
