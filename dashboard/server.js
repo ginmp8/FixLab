@@ -35,6 +35,8 @@ import {
   storeScreenshots
 } from "./intake.js";
 import { formatPreflightFailure } from "./preflight.js";
+import { configuredBrowserTargets, selectedBrowserTarget } from "./browser-targets.js";
+import { appendAuditEvent, AUDIT_NOTICE, retainedExecutionAudit, validateAuditEvent } from "./execution-audit.js";
 import { createSessionRegistry } from "./sessions.js";
 import { inspectBrowserProfileOwnership } from "./browser-ownership.js";
 import { canonicalExecutionRepository, createExecutorLease, waitForExecutorLease } from "./executor-lease.js";
@@ -301,6 +303,8 @@ function validateProfile(profile, repository, requireAuthentication) {
       !["browser", "api"].includes(browserAutomation.mode)) {
     missing.push("browserAutomation.mode (browser or api)");
   }
+  try { configuredBrowserTargets(profile); }
+  catch (error) { missing.push(`browserAutomation.targets (${error.message})`); }
 
   if (!application || typeof application !== "object" || Array.isArray(application)) {
     missing.push(`applications.${applicationName}`);
@@ -568,6 +572,7 @@ function publicQueue(jobs) {
     pullRequestStrategy: job.pullRequestStrategy,
     runAllUiScenarios: job.runAllUiScenarios,
     targetEnvironment: job.targetEnvironment,
+    browserTarget: job.browserTarget ?? "",
     sharedWorkspace: job.sharedWorkspace ?? null,
     workspace: job.workspace ?? null,
     workspaceReview: job.workspaceReview ?? null,
@@ -675,6 +680,7 @@ const ENGINEERING_SUMMARY_GUIDANCE =
 function dashboardSnapshot(job) {
   return {
     id: job.id,
+    executionAudit: job.executionAudit ?? { events: [], dropped: 0 },
     request: safePersistedSummary(job.request),
     requestType: job.requestType,
     model: job.model,
@@ -682,6 +688,7 @@ function dashboardSnapshot(job) {
     pullRequestStrategy: job.pullRequestStrategy,
     runAllUiScenarios: job.runAllUiScenarios,
     targetEnvironment: job.targetEnvironment,
+    browserTarget: job.browserTarget ?? "",
     prestartFrontend: job.prestartFrontend ?? false,
     deferValidation: job.deferValidation === true,
     skipLiveTests: job.skipLiveTests === true,
@@ -890,6 +897,7 @@ function restoreDashboardJob(snapshot, repository) {
     inputs: [],
     pendingInputs: [],
     usage: retainedUsage(snapshot.usage),
+    executionAudit: retainedExecutionAudit(snapshot.executionAudit, repository),
     activity: [],
     logs: [],
     droppedLogs: 0,
@@ -923,6 +931,7 @@ function restoreDashboardJob(snapshot, repository) {
     pullRequestStrategy: restored.pullRequestStrategy,
     runAllUiScenarios: restored.runAllUiScenarios,
     targetEnvironment: restored.targetEnvironment,
+    browserTarget: restored.browserTarget ?? "",
     recordPlaywrightVideo: restored.recordPlaywrightVideo,
     manualLocalhostTest: restored.manualLocalhostTest,
     deferValidation: restored.deferValidation === true,
@@ -2194,6 +2203,7 @@ function createExecutor({ command, packageRoot, buildInvocation, defaultModel = 
     fileAccess,
     dashboardPort,
     targetEnvironment,
+    browserTarget = "",
     testMutationMode,
     selectedTestMutationMode,
     allowPostRequests,
@@ -2201,7 +2211,8 @@ function createExecutor({ command, packageRoot, buildInvocation, defaultModel = 
     protectedPaths,
     onOutput,
     onUsage = () => {},
-    onRuntimeRequests = () => {}
+    onRuntimeRequests = () => {},
+    onAudit = () => {}
   }) => {
     if (reportOnly && !native) {
       const error = new Error("This CLI executor cannot enforce tool-free reporting; no correction was started.");
@@ -2251,7 +2262,9 @@ function createExecutor({ command, packageRoot, buildInvocation, defaultModel = 
     const executorEnvironment = { BROWSER: "none", FIXLAB_HELPER_ROOT: packageRoot,
       FIXLAB_REPOSITORY: repository, FIXLAB_DEV_API_ENVIRONMENT: targetEnvironment ?? "",
       FIXLAB_DEV_API_MUTATION_MODE: testMutationMode ?? "",
-      FIXLAB_DEV_API_SELECTED_MUTATION_MODE: selectedTestMutationMode ?? "" };
+      FIXLAB_DEV_API_SELECTED_MUTATION_MODE: selectedTestMutationMode ?? "",
+      FIXLAB_BROWSER_TARGET: browserTarget || "local",
+      ...(browserTarget ? { FIXLAB_TARGET_ENVIRONMENT: targetEnvironment } : {}) };
     const containment = process.platform === "win32"
       ? spawnWindowsExecutor({ executable, args: invocation.args, repository, environment: executorEnvironment })
       : null;
@@ -2304,6 +2317,8 @@ function createExecutor({ command, packageRoot, buildInvocation, defaultModel = 
           } else if (message.type === "usage") {
             nativeUsage = validateRuntimeUsage(message.usage, nativeUsage);
             onUsage(nativeUsage);
+          } else if (message.type === "audit") {
+            onAudit(validateAuditEvent(message.event, repository, protectedPaths));
           } else if (message.type === "output" && typeof message.text === "string" &&
               ["stdout", "stderr"].includes(message.stream)) {
             onOutput(message.stream, message.text);
@@ -2514,6 +2529,7 @@ function publicJob(job) {
     pullRequestStrategy: job.pullRequestStrategy,
     runAllUiScenarios: job.runAllUiScenarios,
     targetEnvironment: job.targetEnvironment,
+    browserTarget: job.browserTarget ?? "",
     sharedWorkspace: job.sharedWorkspace ?? null,
     workspace: job.workspace ?? null,
     workspaceReview: job.workspaceReview ?? null,
@@ -3334,7 +3350,7 @@ function resolveContainedPath(root, candidate, label, { mustExist = false } = {}
   return realCandidate;
 }
 
-function playwrightAuthenticationConfig(repository, { apiProof = false } = {}) {
+function playwrightAuthenticationConfig(repository, { apiProof = false, job } = {}) {
   const profile = loadRepositoryProfile(repository);
   const browserAutomation = profile.browserAutomation ?? {};
   const browserAuthentication = browserAutomation.authentication ?? {};
@@ -3344,6 +3360,7 @@ function playwrightAuthenticationConfig(repository, { apiProof = false } = {}) {
   const authentication = apiProof ? {
     ...browserAuthentication, ...browserAutomation.apiAuthentication
   } : browserAuthentication;
+  const target = selectedBrowserTarget(profile, job?.browserTarget, job?.targetEnvironment, job?.mode);
   const workingDirectory = resolveContainedPath(
     repository,
     browserAutomation.workingDirectory ??
@@ -3356,8 +3373,9 @@ function playwrightAuthenticationConfig(repository, { apiProof = false } = {}) {
     typeof authentication.command === "string"
       ? authentication.command.trim()
       : "";
-  const statusPaths = Array.isArray(authentication.statusPaths)
-    ? authentication.statusPaths
+  const configuredPaths = target?.statusPaths ?? authentication.statusPaths;
+  const statusPaths = Array.isArray(configuredPaths)
+    ? configuredPaths
         .filter((value) => typeof value === "string" && value.trim())
         .map((value) => value.trim())
     : [];
@@ -3368,11 +3386,15 @@ function playwrightAuthenticationConfig(repository, { apiProof = false } = {}) {
         typeof value === "string"
     )
   );
+  if (browserAutomation.targets !== undefined) { environment.FIXLAB_BROWSER_TARGET = target?.id ?? "local"; }
+  if (target) {
+    environment.FIXLAB_TARGET_ENVIRONMENT = target.environment;
+  }
   return {
     command,
     mode: browserAutomation.mode ?? "browser",
-    frontendOrigin: browserAutomation.mode === "api" || !profile.applications?.frontend?.healthUrl
-      ? null : new URL(profile.applications.frontend.healthUrl).origin,
+    frontendOrigin: target?.url ?? (browserAutomation.mode === "api" || !profile.applications?.frontend?.healthUrl
+      ? null : new URL(profile.applications.frontend.healthUrl).origin),
     proofCommand: typeof authentication.proofCommand === "string" ? authentication.proofCommand.trim() : "",
     linkedProofRevision: authentication.linkedApplication === undefined ? null : linkedApiProofPlan(repository).revision,
     portalProofRevision: apiProof ||
@@ -3623,7 +3645,7 @@ function authenticationProofIdentity(configuration, job) {
 function playwrightAuthenticationStatus(repository, connection, job) {
   let configuration;
   try {
-    configuration = playwrightAuthenticationConfig(repository, { apiProof: connection.apiProof === true });
+    configuration = playwrightAuthenticationConfig(repository, { apiProof: connection.apiProof === true, job });
   } catch (error) {
     return {
       configured: false,
@@ -4398,7 +4420,8 @@ export function createDashboardServer({
     const analysisSources = configuredAnalysisEvidence(resolvedRepository, currentProfile, job.targetEnvironment);
     const evidenceContext = analysisEvidenceContext(analysisSources);
     if (evidenceContext) { prompt += `\n\n${evidenceContext}`; }
-    const issueConfiguration = issuePlanConfiguration(resolvedRepository, currentProfile, job.targetEnvironment);
+    const hostedTarget = selectedBrowserTarget(currentProfile, job.browserTarget, job.targetEnvironment, job.mode);
+    const issueConfiguration = issuePlanConfiguration(resolvedRepository, currentProfile, job.targetEnvironment, false, job.browserTarget);
     const issuePlans = issuePlanContext(issueConfiguration);
     if (issuePlans) { prompt += `\n\n${issuePlans}`; }
     if (job.mode !== "playwright-only" && (analysisSources.length || issueConfiguration.traces.length)) {
@@ -4414,7 +4437,10 @@ export function createDashboardServer({
       return;
     }
     validateCopilotModel(job.model, runtime);
-    const authentication = runtime === "copilot" ? playwrightAuthenticationConfig(resolvedRepository) : null;
+    const authentication = runtime === "copilot" ? playwrightAuthenticationConfig(resolvedRepository, { job }) : null;
+    if (hostedTarget) {
+      prompt += `\nHosted browser-only target: ${hostedTarget.url} (${hostedTarget.id}, ${hostedTarget.environment}). Use only this deployed application and its approved hosted authentication. Do not start local applications or fall back to localhost. Keep all operations read-only; this deployment cannot prove unpublished code. Run repository helpers with FIXLAB_BROWSER_TARGET=${hostedTarget.id} and FIXLAB_TARGET_ENVIRONMENT=${hostedTarget.environment}.`;
+    }
     const protectedPaths = authentication?.statusPaths.map((path) =>
       resolveContainedPath(authentication.workingDirectory, path, "browserAutomation.authentication.statusPaths entry")
     ) ?? [];
@@ -4422,7 +4448,7 @@ export function createDashboardServer({
         loadRepositoryProfile(resolvedRepository).browserAutomation?.mode !== "api") {
       let blocker;
       try {
-        blocker = browserOwnership(playwrightAuthenticationConfig(resolvedRepository));
+        blocker = browserOwnership(playwrightAuthenticationConfig(resolvedRepository, { job }));
       } catch (error) {
         blocker = { kind: "browser-preflight-error", message: error.message };
       }
@@ -4719,6 +4745,7 @@ ${validation.gates.some(gate => gate.liveTestPhase) ? "- Staged DEV validation: 
         fileAccess: validateJobFileAccess(job.fileAccess, resolvedRepository, job.id, job.mode),
         dashboardPort: server.address().port,
         targetEnvironment: job.targetEnvironment,
+        browserTarget: hostedTarget?.id ?? "",
         testMutationMode: job.testEvidence.mutationMode,
         selectedTestMutationMode: job.testEvidence.selectedMutationMode ?? "",
         allowPostRequests: job.testEvidence.apiOnly || job.testEvidence.unitTestsOnly
@@ -4730,6 +4757,13 @@ ${validation.gates.some(gate => gate.liveTestPhase) ? "- Staged DEV validation: 
           job.usage = usage;
           job.lastActivityAt = new Date().toISOString();
           armIdleWatchdog();
+        },
+        onAudit(event) {
+          job.executionAudit ??= { events: [], dropped: 0 };
+          appendAuditEvent(job.executionAudit, event, resolvedRepository, protectedPaths);
+          job.lastActivityAt = new Date().toISOString();
+          armIdleWatchdog();
+          recordJobMetric(job);
         },
         onRuntimeRequests(requests) {
           job.runtimeRequests = requests;
@@ -5050,6 +5084,7 @@ ${validation.gates.some(gate => gate.liveTestPhase) ? "- Staged DEV validation: 
       ppeWriteConfigured: runtime === "copilot" && inspectPpeWriteConfiguration(resolvedRepository).configured,
       job: job ? {
         id: job.id, status: job.status, executionState: job.executionState,
+        auditTrailUrl: `http://127.0.0.1:${server.address().port}/?auditJobId=${encodeURIComponent(job.id)}&auditInstanceId=${encodeURIComponent(sessions.id)}`,
         canResume: job.canResume, canComment: job.canComment,
         canReviewPermissions: job.canReviewPermissions,
         runtimeDirectoryGrants: job.runtimeDirectoryGrants,
@@ -5425,6 +5460,30 @@ ${validation.gates.some(gate => gate.liveTestPhase) ? "- Staged DEV validation: 
         history: dashboardHistory(),
         historyWarning: dashboardHistoryWarning
       });
+      return;
+    }
+
+    if (request.method === "GET" && requestUrl.pathname === "/api/job/audit") {
+      if (requestUrl.searchParams.get("instanceId") !== sessions.id) {
+        sendJson(response, 409, { error: "The dashboard instance changed. Obtain a fresh audit link." });
+        return;
+      }
+      const jobId = requestUrl.searchParams.get("jobId");
+      const job = [currentJob, ...queuedJobs, ...heldJobs, ...completedJobs, ...persistedJobs]
+        .find((candidate) => candidate?.id === jobId);
+      if (!job) {
+        sendJson(response, 404, { error: "This job's audit is unavailable in this dashboard." });
+        return;
+      }
+      try {
+        sendJson(response, 200, {
+          instanceId: sessions.id, jobId: job.id, repository: resolvedRepository,
+          ...retainedExecutionAudit(job.executionAudit, resolvedRepository),
+          notice: AUDIT_NOTICE
+        });
+      } catch (error) {
+        sendJson(response, 400, { error: error.message });
+      }
       return;
     }
 
@@ -7424,9 +7483,51 @@ ${validation.gates.some(gate => gate.liveTestPhase) ? "- Staged DEV validation: 
       }
       const manualLocalhostUrl =
         repositoryProfile.applications?.frontend?.healthUrl ?? "";
+      let hostedTarget;
+      try {
+        let browserTarget = body.browserTarget;
+        let requestedUrls = [];
+        if (browserTarget === undefined && body.mode === "playwright-only") {
+          requestedUrls = (requestText.match(/https?:\/\/[^\s<>"']+/gu) ?? []).map(text => {
+            try { return new URL(text.replace(/[),.;]+$/u, "")); }
+            catch (error) { if (!(error instanceof TypeError)) { throw error; } return null; }
+          }).filter(Boolean);
+          if (requestedUrls.some(url => !safeRuntimeText(url.href, 3000))) {
+            throw new Error("Hosted browser request URLs must not contain credentials or private authentication data.");
+          }
+          const matches = Object.entries(configuredBrowserTargets(repositoryProfile)).filter(([, target]) =>
+            requestedUrls.some(url => !url.username && !url.password &&
+              url.origin === new URL(target.url).origin));
+          if (matches.length > 1) { throw new Error("Select one explicit hosted browserTarget."); }
+          if (matches.length === 1) { browserTarget = matches[0][0]; }
+          if (!matches.length && requestedUrls.some(url =>
+            !["localhost", "127.0.0.1", "[::1]"].includes(url.hostname))) {
+            throw new Error("The requested hosted URL is not a profile-approved browserTarget. Select an explicit target; localhost fallback is not allowed.");
+          }
+        }
+        if (browserTarget && browserTarget !== "local" && !targetEnvironment) {
+          targetEnvironment = configuredBrowserTargets(repositoryProfile)[browserTarget]?.environment ?? "";
+        }
+        hostedTarget = selectedBrowserTarget(repositoryProfile, browserTarget, targetEnvironment, body.mode);
+        if (hostedTarget && body.browserTarget === undefined &&
+            requestedUrls.some(url => url.username || url.password || url.origin !== hostedTarget.url)) {
+          throw new Error("URL-based hosted validation must name one approved origin without credentials or conflicting targets.");
+        }
+        if (hostedTarget && (manualLocalhostTest || prestartFrontend || runAllUiScenarios ||
+            stagedLiveValidationGates(repositoryProfile).length || skipLiveTests || deferValidation ||
+            body.allowPostRequests === true || body.allowDevWrites === true || body.allowPpeWrites === true ||
+            body.postWriteApprovalConfirmed === true || body.postBaseApprovalConfirmed === true ||
+            body.testMutationMode && body.testMutationMode !== "none")) {
+          throw new Error("Hosted browser validation is read-only and cannot start local applications or request write/interception modes.");
+        }
+      } catch (error) {
+        sendJson(response, 400, { error: error.message });
+        return;
+      }
       let testEvidence;
       try {
-        const allowPostRequests = body.allowDevWrites === true || body.allowPpeWrites === true ? true : body.allowPostRequests;
+        const allowPostRequests = hostedTarget ? false :
+          body.allowDevWrites === true || body.allowPpeWrites === true ? true : body.allowPostRequests;
         if (body.allowPostRequests !== undefined && typeof body.allowPostRequests !== "boolean") {
           throw new Error("allowPostRequests must be a boolean.");
         }
@@ -7456,7 +7557,7 @@ ${validation.gates.some(gate => gate.liveTestPhase) ? "- Staged DEV validation: 
           throw new Error("Production database approval does not authorize portal UI jobs; use an API-only profile.");
         }
         testEvidence = configuredTestSynthesis(repositoryProfile,
-          body.testMutationMode === undefined ? "" : body.testMutationMode,
+          hostedTarget ? "none" : body.testMutationMode === undefined ? "" : body.testMutationMode,
           allowPostRequests, targetEnvironment);
         if (testEvidence.productionDatabaseReadOnly && targetEnvironment && targetEnvironment !== "local") {
           throw new Error("The production database read-only exception permits only the local API environment.");
@@ -7630,6 +7731,7 @@ ${validation.gates.some(gate => gate.liveTestPhase) ? "- Staged DEV validation: 
         pullRequestStrategy,
         runAllUiScenarios,
         targetEnvironment,
+        browserTarget: hostedTarget?.id ?? "",
         prestartFrontend: prestartFrontend && !skipLiveTests,
         recordPlaywrightVideo,
         manualLocalhostTest,
@@ -7907,7 +8009,7 @@ ${validation.gates.some(gate => gate.liveTestPhase) ? "- Staged DEV validation: 
       }
       let configuration;
       try {
-        configuration = playwrightAuthenticationConfig(resolvedRepository, { apiProof });
+        configuration = playwrightAuthenticationConfig(resolvedRepository, { apiProof, job: currentJob });
       } catch (error) {
         sendJson(response, 400, { error: error.message });
         return;

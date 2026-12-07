@@ -928,6 +928,39 @@ required authentication tools for this scope, rather than rejecting it for an
 unused backend or restore toolchain. Fix/checkout validation retains those
 checks. A deployed baseline cannot prove unpublished code or another PR commit.
 
+Optional `browserAutomation.targets` supplies at most eight named HTTPS
+non-production origins. Each target declares an approved `environment`, root
+`url` and repository-contained `statusPaths` separate from local and other
+target authentication. `dataSafety.productionAllowed` must be false. Dashboard
+`browserTarget` selection is admitted only for `playwright-only` and that exact
+environment. Authentication proof, browser ownership, saved jobs and compiled
+generated journeys all use the selected target. The executor receives
+`FIXLAB_BROWSER_TARGET`; local defaults are unchanged. Hosted checks never
+authorize writes or local fallback, and cannot validate unpublished changes.
+
+Native SDK tool starts and completions pass through a separate validated audit
+frame, not assistant text or `FIXLAB_ACTIVITY` summaries. The dashboard retains
+only bounded metadata: opaque call correlation IDs, recording timestamps, tool
+names, permitted source-path hints, safe argument-free commands, completion
+status and SDK committed-edit paths. It excludes arguments, returned content,
+diffs, browser state, protected paths and symlink escapes. Completed events can
+show committed edits even on partial failures. Audit metadata is persisted in
+job snapshots and exposed through a read-only job/instance-bound endpoint.
+Truncation and unavailable coverage are explicit.
+
+The MCP audit tool returns sanitized structured data plus a text fallback and
+declares a static `ui://fixlab/job-audit` MCP App resource. UI metadata is offered
+only after client capability negotiation. The app uses the standard
+`ui/initialize`/`ui/notifications/initialized` handshake and parent-only
+postMessage JSON-RPC; it renders text without HTML interpolation and requests
+only its read-only audit tool on refresh or serial five-second polling while
+expanded. Hidden/closed views and failed reads stop automatic polling; retries
+remain explicit and bound to the same job. Its resource CSP permits no
+network connections, external assets or nested frames. Control tools are
+model-only. A supported VS Code host renders the audit inside Copilot Chat;
+other clients use the dashboard link. This does not replace host permission
+controls or provide a full, tamper-proof system audit.
+
 The SDK continues to load native Copilot configuration, tools and instructions,
 without a replacement system prompt or restricted tool list. FixLab supplies
 scope, safety, evidence and continuity guidance, not a separate cut-down coding

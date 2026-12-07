@@ -7,10 +7,11 @@ import {
 } from "node:fs";
 import { resolve, join } from "node:path";
 import { createInterface } from "node:readline";
-import { dashboardControl, dashboardConversation } from "./dashboard-client.js";
+import { dashboardAudit, dashboardControl, dashboardConversation } from "./dashboard-client.js";
 import { conversationOperations } from "../dashboard/conversation-operations.js";
 
 const protocolVersion = "2024-11-05";
+let supportsApps = false;
 const tools = [
   {
     name: "fixlab_inspect_repository",
@@ -47,7 +48,7 @@ const tools = [
   {
     name: "fixlab_dashboard_status",
     annotations: { readOnlyHint: true },
-    description: "Read compact status, waiting state and any pending question from an existing loopback dashboard. Ask the user using the host's question UI; never assume approval. Safe live questions include a requestId for an explicit answer; native permissions and sensitive questions stay in the dashboard. Does not start or modify jobs.",
+    description: "Read compact status, waiting state and any pending question from an existing loopback dashboard. Use fixlab_dashboard_audit to show recorded execution in an MCP Apps chat panel; present job.auditTrailUrl as the dashboard fallback when apps are unavailable. Ask the user using the host's question UI; never assume approval. Safe live questions include a requestId for an explicit answer; native permissions and sensitive questions stay in the dashboard. Does not start or modify jobs.",
     inputSchema: {
       type: "object",
       properties: { repository: { type: "string" }, port: { type: "integer", minimum: 1, maximum: 65535 } },
@@ -99,16 +100,42 @@ const tools = [
       required: ["repository", "port", "instanceId", "jobId", "operation", "parameters"],
       additionalProperties: false
     }
+  },
+  {
+    name: "fixlab_dashboard_audit",
+    title: "View FixLab audit trail",
+    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+    description: "Show an existing job's sanitized native SDK execution audit inside chat using MCP Apps. Read dashboard status first and use its exact instance, job and owning workspace repository/port. Searches, file-path hints, safe command names, completion status and committed-edit metadata only; raw arguments/results and private state are omitted. Does not run, resume or approve work. Clients without apps receive a dashboard link.",
+    _meta: { ui: { resourceUri: "ui://fixlab/job-audit", visibility: ["model", "app"] } },
+    inputSchema: {
+      type: "object",
+      properties: {
+        repository: { type: "string" },
+        port: { type: "integer", minimum: 1, maximum: 65535 },
+        instanceId: { type: "string" },
+        jobId: { type: "string" }
+      },
+      required: ["repository", "port", "instanceId", "jobId"],
+      additionalProperties: false
+    }
   }
-];
+].map(tool => ({
+  ...tool,
+  _meta: tool._meta ?? { ui: { visibility: ["model"] } }
+}));
 
 function textResult(value, isError = false) {
+  const auditTrailUrl = value?.job?.auditTrailUrl ?? value?.state?.job?.auditTrailUrl;
   return {
     content: [
       {
         type: "text",
         text: JSON.stringify(value, null, 2)
-      }
+      },
+      ...(!isError && typeof auditTrailUrl === "string" &&
+        /^http:\/\/127\.0\.0\.1:\d{1,5}\/\?auditJobId=[a-f0-9-]{36}&auditInstanceId=[a-f0-9-]{36}$/i.test(auditTrailUrl)
+        ? [{ type: "text", text: `[View audit trail](${auditTrailUrl}) - Opens the same FixLab job's read-only recorded execution metadata.` }]
+        : [])
     ],
     isError
   };
@@ -200,6 +227,16 @@ async function toolCall(params = {}) {
     const result = await dashboardControl(params.arguments ?? {});
     return textResult(result, params.arguments.operation === "validation-run" && result.result.status !== 0);
   }
+  if (params.name === "fixlab_dashboard_audit") {
+    const result = await dashboardAudit(params.arguments ?? {});
+    return {
+      content: [{
+        type: "text",
+        text: `${result.audit.events.length} retained SDK tool events; ${result.audit.dropped} older events omitted. Raw arguments/results are not retained. [View audit trail in dashboard](${result.dashboardUrl})`
+      }],
+      structuredContent: result
+    };
+  }
   throw new Error(`unknown tool: ${params.name ?? ""}`);
 }
 
@@ -222,9 +259,12 @@ function errorResponse(id, error) {
 
 async function handleMessage(message) {
   if (message.method === "initialize") {
+    const mimeTypes = message.params?.capabilities?.extensions?.["io.modelcontextprotocol/ui"]?.mimeTypes;
+    supportsApps = Array.isArray(mimeTypes) && mimeTypes.includes("text/html;profile=mcp-app");
     response(message.id, {
       protocolVersion,
       capabilities: {
+        resources: { listChanged: false },
         tools: {
           listChanged: false
         }
@@ -241,7 +281,31 @@ async function handleMessage(message) {
     return;
   }
   if (message.method === "tools/list") {
-    response(message.id, { tools });
+    response(message.id, { tools: supportsApps ? tools : tools.map((tool) => {
+      const fallback = { ...tool };
+      delete fallback._meta;
+      return fallback;
+    }) });
+    return;
+  }
+  if (message.method === "resources/list") {
+    response(message.id, { resources: [{
+      uri: "ui://fixlab/job-audit", name: "FixLab job audit trail",
+      mimeType: "text/html;profile=mcp-app"
+    }] });
+    return;
+  }
+  if (message.method === "resources/read") {
+    if (message.params?.uri !== "ui://fixlab/job-audit") {
+      throw new Error("Only the declared FixLab audit app resource can be read.");
+    }
+    response(message.id, { contents: [{
+      uri: "ui://fixlab/job-audit", mimeType: "text/html;profile=mcp-app",
+      text: readFileSync(new URL("./audit-app.html", import.meta.url), "utf8"),
+      _meta: { ui: { prefersBorder: true, csp: {
+        connectDomains: [], resourceDomains: [], frameDomains: []
+      } } }
+    }] });
     return;
   }
   if (message.method === "tools/call") {

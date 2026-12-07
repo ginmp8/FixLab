@@ -3238,6 +3238,7 @@ test("chat workspace defaults to a compact composer and local repository navigat
   await page.setViewportSize({ width: 1500, height: 1000 });
   await page.goto(baseUrl);
   await expect(page.locator("#workspace-title")).toHaveText("Alpha workspace");
+  await expect(page.locator("#job-audit-open")).toBeHidden();
   await expect(page.locator("#chat-welcome")).toBeVisible();
   await expect(page.locator("#run-options")).not.toHaveAttribute("open");
   await expect(page.locator("#details-group")).not.toHaveAttribute("open");
@@ -3434,6 +3435,101 @@ function pendingQuestionJob(question) {
   job.runtimeRequests = [{ ...runtimeQuestionPrompt({ question }), id: randomUUID() }];
   return job;
 }
+
+test("job audit button and chat fallback link show the pinned trail without mutations", async ({ page }) => {
+  const posts = [];
+  page.on("request", request => { if (request.method() === "POST") { posts.push(request.url()); } });
+  const job = { id: randomUUID(), request: "Audit a synthetic source change",
+    mode: "fix-and-validate", status: "running", stages: {}, bugs: [], activity: [], logs: [] };
+  await mockChatWorkspace(page, { job });
+  const event = { timestamp: "2026-01-01T00:00:00.000Z", tool: "edit",
+    phase: "completed", status: "failed", command: null, committedEdits: true, paths: ["src\\example.js"] };
+  let owner = "workspace-owner";
+  await page.route("**/api/job/audit?*", route => {
+    const query = new URL(route.request().url()).searchParams;
+    expect(query.get("jobId")).toBe(job.id);
+    const matches = query.get("instanceId") === owner;
+    return route.fulfill({ status: matches ? 200 : 409, contentType: "application/json",
+      body: JSON.stringify(matches ? { jobId: job.id, instanceId: owner, repository: "C:\\code\\alpha",
+        events: [event], dropped: 2, notice: "Actual SDK events; raw results omitted." }
+        : { error: "The dashboard instance changed. Obtain a fresh audit link." }) });
+  });
+  await page.goto(baseUrl);
+  await page.getByRole("button", { name: "View audit trail", exact: true }).click();
+  await expect(page.locator("#job-audit-dialog")).toBeVisible();
+  await expect(page.locator("#job-audit-events")).toContainText("completed: failed");
+  await expect(page.locator("#job-audit-events")).toContainText("Confirmed file change");
+  await expect(page.locator("#job-audit-events a")).toHaveText("src\\example.js");
+  await expect(page.locator("#job-audit-status")).toContainText("2 older events omitted");
+  await page.getByRole("button", { name: "Close audit trail", exact: true }).click();
+  await page.goto(`${baseUrl}/?auditJobId=${job.id}&auditInstanceId=workspace-owner`);
+  await expect(page.locator("#job-audit-dialog")).toBeVisible();
+  await expect(page.locator("#job-audit-events")).toContainText("Confirmed file change");
+  owner = "replacement-owner";
+  await expect(page.locator("#job-audit-status")).toContainText("instance changed");
+  await expect(page.locator("#job-audit-events li")).toHaveCount(0);
+  expect(posts).toEqual([]);
+});
+
+test("MCP audit app updates live while expanded, stops on hide or errors and reads only its pinned job", async ({ page }) => {
+  const app = readFileSync(join(packageRoot, "mcp", "audit-app.html"), "utf8");
+  const selection = { repository: "C:\\code\\alpha", port: 4318, instanceId: randomUUID(), jobId: randomUUID() };
+  const result = { structuredContent: { selection, audit: { dropped: 0,
+    notice: "Actual SDK events only; raw results omitted.",
+    events: Array.from({ length: 12 }, () => ({ timestamp: "2026-01-01T00:00:00.000Z", tool: "rg", phase: "completed",
+      status: "succeeded", command: "npm test", committedEdits: false, paths: ["src/<img>.js"] })) } } };
+  await page.goto("about:blank");
+  await page.clock.install();
+  await page.setContent('<iframe id="audit-frame" title="Chat audit app"></iframe>');
+  await page.evaluate(({ app, result }) => {
+    window.auditCalls = [];
+    window.auditReject = false;
+    const frame = document.querySelector("#audit-frame");
+    window.addEventListener("message", event => {
+      if (event.source !== frame.contentWindow) { return; }
+      const message = event.data;
+      if (message.method === "ui/initialize") {
+        frame.contentWindow.postMessage({ jsonrpc: "2.0", id: message.id,
+          result: { protocolVersion: "2026-01-26", hostCapabilities: { serverTools: {} },
+            hostContext: { theme: "dark" } } }, "*");
+      } else if (message.method === "ui/notifications/initialized") {
+        frame.contentWindow.postMessage({ jsonrpc: "2.0", method: "ui/notifications/tool-result", params: result }, "*");
+      } else if (message.method === "tools/call") {
+        window.auditCalls.push(message.params);
+        result.structuredContent.audit.events.push({ ...result.structuredContent.audit.events.at(-1) });
+        frame.contentWindow.postMessage({ jsonrpc: "2.0", id: message.id,
+          result: window.auditReject ? { isError: true } : result }, "*");
+      }
+    });
+    frame.srcdoc = app;
+  }, { app, result });
+  const frame = page.frameLocator("#audit-frame");
+  await frame.getByRole("button", { name: "View audit trail", exact: true }).click();
+  await expect(frame.locator("html")).toHaveCSS("color-scheme", "dark");
+  await expect(frame.locator("#events")).toContainText("src/<img>.js");
+  await expect(frame.locator("#events li")).toHaveCount(13);
+  await expect(frame.locator("img")).toHaveCount(0);
+  await frame.locator("#events").evaluate(element => { element.scrollTop = 150; });
+  await frame.getByRole("button", { name: "Refresh recorded events" }).click();
+  const expected = { name: "fixlab_dashboard_audit", arguments: selection };
+  await expect.poll(() => page.evaluate(() => window.auditCalls)).toEqual([expected, expected]);
+  await expect(frame.getByRole("button", { name: "Refresh recorded events" })).toBeEnabled();
+  expect(await frame.locator("#events").evaluate(element => element.scrollTop)).toBe(150);
+  await frame.locator("#events").evaluate(element => { element.scrollTop = element.scrollHeight; });
+  await page.clock.fastForward(5000);
+  await expect.poll(() => page.evaluate(() => window.auditCalls)).toEqual([expected, expected, expected]);
+  await expect(frame.getByRole("button", { name: "Refresh recorded events" })).toBeEnabled();
+  expect(await frame.locator("#events").evaluate(element =>
+    element.scrollHeight - element.clientHeight - element.scrollTop)).toBeLessThan(8);
+  await frame.getByRole("button", { name: "Hide audit trail", exact: true }).click();
+  await page.clock.fastForward(20000);
+  expect(await page.evaluate(() => window.auditCalls)).toEqual([expected, expected, expected]);
+  await page.evaluate(() => { window.auditReject = true; });
+  await frame.getByRole("button", { name: "View audit trail", exact: true }).click();
+  await expect(frame.locator("#status")).toContainText("Live updates paused");
+  await page.clock.fastForward(20000);
+  expect(await page.evaluate(() => window.auditCalls)).toEqual([expected, expected, expected, expected]);
+});
 
 test("job summary shows recorded findings and gaps without execution, and refreshes the same job", async ({ page }) => {
   const posts = [];

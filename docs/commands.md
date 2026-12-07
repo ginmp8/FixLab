@@ -80,6 +80,45 @@ skips irrelevant local-stack setup, and does not run broad unit/build gates or
 create a PR. Missing browser runner/authentication prerequisites still block.
 Local-fix and PR claims still require the matching checkout and application.
 
+For a configured hosted browser target, start an explicitly read-only dashboard
+job with `mode: "playwright-only"`, `browserTarget: "hosted-dev"` and
+`targetEnvironment: "dev"`. Target IDs and HTTPS origins come from
+`browserAutomation.targets`, not arbitrary request URLs. A browser-only request
+containing one approved origin can select that configured target, including a
+deep link; conflicting or unapproved URLs are rejected instead of falling back
+to localhost. Use an explicit target when the request also contains ticket or
+documentation URLs. `"local"` explicitly selects the existing local target.
+Hosted jobs cannot start local applications, grant writes, intercept mutations,
+skip live assertions or claim that unpublished code has been tested.
+
+## Execution audit in the dashboard and Copilot Chat
+
+Select a job and click **View audit trail** to inspect recorded native Copilot SDK
+tool events. Starts record requested file paths; completion records success or
+failure and SDK-reported committed file edits, including partial failures.
+Only a small allowlist of argument-free package-script/test/build commands is displayed.
+Other command arguments, search text, raw output, diffs, private paths and browser
+state are deliberately omitted. Retention is bounded and reports dropped events.
+Older jobs and non-SDK execution have no retroactive trace; this is not a complete
+system or tamper-proof security audit.
+
+In VS Code Copilot Chat, ask **"Show this FixLab job's audit trail in chat."**
+`fixlab_dashboard_audit` renders a read-only MCP App with a **View audit trail**
+button on hosts supporting MCP Apps. Expanding the trail starts serial live
+reads every five seconds; hiding it, closing the view or hiding its document
+stops polling. A failed read pauses automatic updates; explicit refresh retries
+only the same job. Refresh reads the same
+job through the MCP connection, without an AI request, job execution or new
+permissions. Existing control tools are model-only, not callable by the app.
+Clients without MCP Apps receive a dashboard link instead. Reload/restart the
+FixLab MCP connection after updating the installed build to discover the tool.
+The ordinary Copilot chat log does not automatically include FixLab's child SDK
+tool events.
+
+The dashboard fallback URL pins both job and instance. A dashboard restart
+requires a fresh link, but validated audit metadata survives in job snapshots.
+Opening either view does not start, resume, modify or authorize work.
+
 ## Interactive repository shell
 
 Issue-specific trace lookups and transient browser reproductions use

@@ -2,6 +2,7 @@ import { request } from "node:http";
 import { realpathSync } from "node:fs";
 import { conversationOperations } from "../dashboard/conversation-operations.js";
 import { canonicalExecutionRepository } from "../dashboard/executor-lease.js";
+import { AUDIT_NOTICE, retainedExecutionAudit } from "../dashboard/execution-audit.js";
 
 const operationTimeoutMs = 7260000;
 
@@ -55,6 +56,30 @@ function validateConversation(result, repository) {
     throw new Error("Invalid dashboard conversation or repository mismatch.");
   }
   return result;
+}
+
+export async function dashboardAudit(args) {
+  if (!Number.isInteger(args.port) || args.port < 1 || args.port > 65535 ||
+      typeof args.repository !== "string" || !args.repository.trim() ||
+      !/^[a-f0-9-]{36}$/i.test(args.instanceId) || !/^[a-f0-9-]{36}$/i.test(args.jobId)) {
+    throw new Error("Audit requires an explicit repository, loopback port, dashboard instance and job identity.");
+  }
+  const repository = realpathSync(args.repository);
+  const current = validateConversation(await dashboardRequest(args.port, "/api/conversation"), repository);
+  if (current.instanceId !== args.instanceId) {
+    throw new Error("The dashboard instance changed. Read status before opening its audit.");
+  }
+  const result = await dashboardRequest(args.port,
+    `/api/job/audit?jobId=${encodeURIComponent(args.jobId)}&instanceId=${encodeURIComponent(args.instanceId)}`);
+  if (result.instanceId !== args.instanceId || result.jobId !== args.jobId ||
+      result.repository !== current.repository || typeof result.notice !== "string") {
+    throw new Error("Audit does not match the requested dashboard, job and repository.");
+  }
+  return {
+    audit: { ...retainedExecutionAudit({ events: result.events, dropped: result.dropped }, repository), notice: AUDIT_NOTICE },
+    selection: { repository, port: args.port, instanceId: args.instanceId, jobId: args.jobId },
+    dashboardUrl: `http://127.0.0.1:${args.port}/?auditJobId=${args.jobId}&auditInstanceId=${args.instanceId}`
+  };
 }
 
 export async function dashboardControl(args) {

@@ -568,6 +568,32 @@ test("browser plans generate runnable grounded actions and non-leaking assertion
   assert.throws(() => compileIssuePlan(f.repository, f.profile, f.browser, f.options), /revision/u);
 });
 
+test("hosted browser plans generate real target-bound journeys without granting writes or changing local defaults", t => {
+  const f = fixture(t);
+  f.profile.browserAutomation.targets = {
+    "hosted-dev": { environment: "dev", url: "https://portal.dev.example.test/",
+      statusPaths: [".auth/hosted/state.json", ".auth/hosted/profile"] }
+  };
+  f.profile.browserAutomation.dataSafety = { productionAllowed: false };
+  const hosted = issuePlanConfiguration(f.repository, f.profile, "dev", false, "hosted-dev").browser;
+  assert.equal(hosted.origin, "https://portal.dev.example.test");
+  assert.equal(hosted.target, "hosted-dev");
+  const originalTarget = process.env.FIXLAB_BROWSER_TARGET;
+  process.env.FIXLAB_BROWSER_TARGET = "hosted-dev";
+  try {
+    const plan = { ...f.browser, policyRevision: hosted.policyRevision };
+    const compiled = compileIssuePlan(f.repository, f.profile, plan, f.options);
+    assert.match(compiled.source, /getByLabel/u);
+    assert.equal(compiled.browser.origin, hosted.origin);
+    assert.equal(compiled.devWrites, false);
+    assert.throws(() => compileIssuePlan(f.repository, f.profile, plan, { ...f.options, allowDevWrites: true }), /DEV writes/u);
+  } finally {
+    if (originalTarget === undefined) { delete process.env.FIXLAB_BROWSER_TARGET; }
+    else { process.env.FIXLAB_BROWSER_TARGET = originalTarget; }
+  }
+  assert.equal(issuePlanConfiguration(f.repository, f.profile, "dev", false, "local").browser.target, "local");
+});
+
 test("browser execution requires local dependencies and ignored files, and cleans only its own artifacts", async t => {
   const f = fixture(t);
   const compiled = compileIssuePlan(f.repository, f.profile, f.browser, f.options);

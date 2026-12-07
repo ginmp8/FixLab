@@ -13,6 +13,45 @@ import {
 } from "../dashboard/runtime-requests.js";
 import { createCopilotClient, extensionLaunchProvider, runCopilotSession } from "../dashboard/copilot-session.js";
 import { join, resolve } from "node:path";
+import { appendAuditEvent, auditToolEvent, retainedExecutionAudit } from "../dashboard/execution-audit.js";
+
+test("SDK audit events retain actual completion metadata without raw arguments, results or private paths", () => {
+  const repository = resolve(import.meta.dirname, "..");
+  const protectedPath = join(repository, "src", "session.js");
+  const audit = { events: [], dropped: 0 };
+  const start = auditToolEvent({ type: "tool.execution_start", data: {
+    toolCallId: "synthetic-call", toolName: "powershell",
+    arguments: { command: "npm test", path: "src\\example.js", token: "synthetic-private-value" }
+  } }, repository);
+  appendAuditEvent(audit, start, repository);
+  const complete = auditToolEvent({ type: "tool.execution_complete", data: {
+    toolCallId: "synthetic-call", success: false,
+    result: { content: "synthetic-private-value", detailedContent: "customer-payload-sentinel" },
+    fileEdits: [
+      { path: join(repository, "src", "example.js") },
+      { path: protectedPath },
+      { path: join(repository, ".auth", "state.json") },
+      { path: resolve(repository, "..", "outside.js") },
+      { path: "src\\..\\..\\outside.js" }
+    ]
+  } }, repository, [protectedPath]);
+  appendAuditEvent(audit, complete, repository);
+  assert.equal(audit.events[1].tool, "powershell");
+  assert.equal(audit.events[1].status, "failed");
+  assert.equal(audit.events[1].command, "npm test");
+  assert.deepEqual(audit.events[1].paths, [join("src", "example.js")]);
+  assert.equal(audit.events[1].committedEdits, true, "partial failures may still commit a file edit");
+  assert.doesNotMatch(JSON.stringify(audit), /synthetic-private-value|customer-payload-sentinel|session\.js|outside\.js|\.auth/);
+  assert.equal(auditToolEvent({ type: "assistant.message", data: { content: "Claimed edit" } }, repository), null);
+  assert.equal(auditToolEvent({ type: "tool.execution_start", data: {
+    toolCallId: "unsafe-command", toolName: "powershell",
+    arguments: { command: "curl https://private.example.test/data -H 'Authorization: Bearer secret-value'" }
+  } }, repository).command, null);
+  assert.throws(() => appendAuditEvent(audit, { ...start, rawResult: "unsafe" }, repository), /unsafe/);
+  for (let index = 0; index < 150; index += 1) { appendAuditEvent(audit, start, repository); }
+  assert.ok(audit.dropped > 0);
+  assert.deepEqual(retainedExecutionAudit(audit, repository), audit);
+});
 
 test("native SDK accepts default and experimental protocol-4 client settings", async () => {
   for (const model of [undefined, "hydrafusion"]) {
@@ -870,6 +909,7 @@ test("SDK output preserves final messages and cumulative usage on resume", async
   let listener;
   const output = [];
   const usageSnapshots = [];
+  const audit = [];
   const client = {
     async start() {},
     async resumeSession() {
@@ -877,6 +917,12 @@ test("SDK output preserves final messages and cumulative usage on resume", async
         rpc: managedPolicyRpc(),
         on(value) { listener = value; },
         async sendAndWait() {
+          listener({ type: "tool.execution_start", data: {
+            toolName: "rg", toolCallId: "sdk-search", arguments: { pattern: "private-query-sentinel" }
+          } });
+          listener({ type: "tool.execution_complete", data: {
+            toolCallId: "sdk-search", success: true, result: { content: "private-result-sentinel" }
+          } });
           listener({ type: "assistant.message", data: { content: "Final message without streaming." } });
           listener({ type: "assistant.usage", data: {
             inputTokens: 30, cacheReadTokens: 12, cacheWriteTokens: 5, outputTokens: 7
@@ -891,6 +937,7 @@ test("SDK output preserves final messages and cumulative usage on resume", async
     usage: { inputTokens: 100, cachedInputTokens: 20, cacheWriteTokens: 3, outputTokens: 10 }
   }, {
     client, ask() {}, output: (stream, text) => output.push(text),
+    onAudit: (event) => audit.push(event),
     onUsage(usage) { usageSnapshots.push(usage); }
   });
   assert.equal(output[0], "Final message without streaming.");
@@ -898,6 +945,8 @@ test("SDK output preserves final messages and cumulative usage on resume", async
     inputTokens: 130, cachedInputTokens: 32, cacheWriteTokens: 8, outputTokens: 17
   });
   assert.doesNotMatch(output.join(""), /Tokens\s+\u2191/);
+  assert.deepEqual(audit.map(event => event.phase), ["started", "completed"]);
+  assert.doesNotMatch(JSON.stringify(audit), /private-query-sentinel|private-result-sentinel/);
 });
 
 test("SDK extension discovery retains the official bootstrap within owned containment", async () => {

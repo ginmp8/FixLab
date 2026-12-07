@@ -17,6 +17,7 @@ import { createRuntimePermissionPolicy, validateJobFileAccess } from "./runtime-
 import { createPublicationPermissions, publicationCommand } from "./publication-permissions.js";
 import { createNonProductionPostAccess } from "./dev-post.js";
 import { clearBrowserPostEnvironment, startBrowserPostBridge } from "./browser-post.js";
+import { auditToolEvent } from "./execution-audit.js";
 
 export function extensionLaunchProvider(bootstrap) {
   return {
@@ -59,7 +60,7 @@ export async function createCopilotClient(config) {
   });
 }
 
-export async function runCopilotSession(config, { client, ask, output, onUsage = () => {},
+export async function runCopilotSession(config, { client, ask, output, onUsage = () => {}, onAudit = () => {},
   publicationContext = async (verify) => {
     if (!Number.isInteger(config.dashboardPort) || config.dashboardPort < 1 || config.dashboardPort > 65535) {
       throw new Error("Publication consent requires the owning dashboard.");
@@ -290,6 +291,8 @@ export async function runCopilotSession(config, { client, ask, output, onUsage =
     policyReady = true;
     session.on((event) => {
       permissions.observeToolEvent(event);
+      const audit = auditToolEvent(event, config.repository, config.protectedPaths);
+      if (audit) { onAudit(audit); }
       if (event.type === "assistant.message_delta") {
         streamed = true;
         output("stdout", event.data.deltaContent);
@@ -396,6 +399,7 @@ async function main() {
           client,
           output: (stream, text) => emit({ type: "output", stream, text }),
           onUsage: (usage) => emit({ type: "usage", usage }),
+          onAudit: (event) => emit({ type: "audit", event }),
           ask(request) {
             if (pending.size >= MAX_RUNTIME_REQUESTS) {
               return Promise.reject(new Error("Too many pending runtime requests."));

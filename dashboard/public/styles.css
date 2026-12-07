@@ -1394,7 +1394,8 @@ pre {
     animation: none;
   }
 }
-#job-summary-dialog {
+#job-summary-dialog,
+#job-audit-dialog {
   width: min(850px, calc(100vw - 2rem));
   max-height: calc(100dvh - 2rem);
   box-sizing: border-box;
@@ -1407,7 +1408,8 @@ pre {
   background: #f7f7fc;
 }
 
-#job-summary-content li {
+#job-summary-content li,
+#job-audit-events li {
   margin-bottom: 0.5rem;
 }
 
@@ -1425,7 +1427,8 @@ pre {
 }
 
 #current-job-dialog::backdrop,
-#job-summary-dialog::backdrop {
+#job-summary-dialog::backdrop,
+#job-audit-dialog::backdrop {
   background: rgb(20 18 40 / 45%);
 }
 

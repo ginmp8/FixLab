@@ -8,7 +8,8 @@ import { createInterface } from "node:readline";
 import { createServer } from "node:http";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { dashboardControl, dashboardConversation } from "../mcp/dashboard-client.js";
+import { dashboardAudit, dashboardControl, dashboardConversation } from "../mcp/dashboard-client.js";
+import { randomUUID } from "node:crypto";
 
 const server = fileURLToPath(new URL("../mcp/server.js", import.meta.url));
 
@@ -63,15 +64,71 @@ test("MCP server initializes and lists FixLab tools", async () => {
     });
     assert.deepEqual(
       listed.result.tools.map((tool) => tool.name),
-      ["fixlab_inspect_repository", "fixlab_validation_commands", "fixlab_dashboard_status", "fixlab_dashboard_reply", "fixlab_dashboard_control"]
+      ["fixlab_inspect_repository", "fixlab_validation_commands", "fixlab_dashboard_status", "fixlab_dashboard_reply", "fixlab_dashboard_control", "fixlab_dashboard_audit"]
     );
     for (const tool of listed.result.tools) {
       assert.equal(tool.annotations?.readOnlyHint,
-        ["fixlab_inspect_repository", "fixlab_validation_commands", "fixlab_dashboard_status"].includes(tool.name),
+        ["fixlab_inspect_repository", "fixlab_validation_commands", "fixlab_dashboard_status", "fixlab_dashboard_audit"].includes(tool.name),
         tool.name);
     }
+    assert.equal(listed.result.tools.at(-1)._meta, undefined, "text-only hosts get no UI metadata");
+    await client.request({ jsonrpc: "2.0", id: 3, method: "initialize", params: {
+      capabilities: { extensions: { "io.modelcontextprotocol/ui": { mimeTypes: ["text/html;profile=mcp-app"] } } }
+    } });
+    const apps = await client.request({ jsonrpc: "2.0", id: 4, method: "tools/list" });
+    assert.equal(apps.result.tools.at(-1)._meta.ui.resourceUri, "ui://fixlab/job-audit");
+    assert.deepEqual(apps.result.tools.find(tool => tool.name === "fixlab_dashboard_control")._meta.ui.visibility, ["model"]);
+    const resource = await client.request({ jsonrpc: "2.0", id: 5, method: "resources/read",
+      params: { uri: "ui://fixlab/job-audit" } });
+    assert.equal(resource.result.contents[0].mimeType, "text/html;profile=mcp-app");
+    assert.deepEqual(resource.result.contents[0]._meta.ui.csp.connectDomains, []);
+    const denied = await client.request({ jsonrpc: "2.0", id: 6, method: "resources/read",
+      params: { uri: "file://private/state.json" } });
+    assert.match(denied.error.message, /Only the declared/);
   } finally {
     await client.stop();
+  }
+});
+
+test("MCP audit reads the exact historical job without posting, changing workspace or accepting raw output", async () => {
+  const repository = mkdtempSync(join(tmpdir(), "fixlab-mcp-audit-"));
+  const instanceId = randomUUID();
+  const jobId = randomUUID();
+  let raw = false;
+  const methods = [];
+  const dashboard = createServer((request, response) => {
+    methods.push(request.method);
+    response.setHeader("Content-Type", "application/json");
+    if (request.url.startsWith("/api/job/audit")) {
+      const query = new URL(request.url, "http://localhost").searchParams;
+      assert.equal(query.get("instanceId"), instanceId);
+      assert.equal(query.get("jobId"), jobId);
+      response.end(JSON.stringify({ instanceId, jobId, repository,
+        events: raw ? [{ rawResult: "private-result-sentinel" }] : [],
+        dropped: 0, notice: "untrusted notice is not propagated" }));
+    } else {
+      response.end(JSON.stringify({ repository, instanceId, job: { id: randomUUID(), status: "running" },
+        question: null, workspaceReview: null }));
+    }
+  });
+  dashboard.listen(0, "127.0.0.1");
+  await once(dashboard, "listening");
+  const client = await startServer();
+  const args = { repository, port: dashboard.address().port, instanceId, jobId };
+  try {
+    const result = await client.request({ jsonrpc: "2.0", id: 1, method: "tools/call",
+      params: { name: "fixlab_dashboard_audit", arguments: args } });
+    assert.equal(result.result.structuredContent.selection.jobId, jobId);
+    assert.doesNotMatch(JSON.stringify(result.result), /untrusted notice/);
+    await assert.rejects(dashboardAudit({ ...args, instanceId: randomUUID() }), /instance changed/);
+    raw = true;
+    await assert.rejects(dashboardAudit(args), /unsafe execution audit/);
+    assert.ok(methods.every(method => method === "GET"));
+  } finally {
+    await client.stop();
+    dashboard.closeAllConnections();
+    await new Promise(resolve => dashboard.close(resolve));
+    rmSync(repository, { recursive: true, force: true });
   }
 });
 

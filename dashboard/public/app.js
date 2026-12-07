@@ -1217,6 +1217,81 @@ summaryDialog.addEventListener("close", () => {
   summaryContent.replaceChildren();
   summaryButton.focus();
 });
+const auditButton = document.querySelector("#job-audit-open");
+const auditDialog = document.querySelector("#job-audit-dialog");
+const auditEvents = document.querySelector("#job-audit-events");
+const auditNotice = document.querySelector("#job-audit-notice");
+const auditStatus = document.querySelector("#job-audit-status");
+let auditSelection = null;
+let auditRequest = 0;
+const auditLink = new URLSearchParams(window.location.search);
+let pendingAuditLink = auditLink.has("auditJobId");
+
+async function refreshAudit() {
+  if (!auditSelection) {return;}
+  const selection = auditSelection;
+  const requestId = ++auditRequest;
+  try {
+    const body = await fetchJson(`/api/job/audit?jobId=${encodeURIComponent(selection.jobId)}&instanceId=${encodeURIComponent(selection.instanceId)}`);
+    if (requestId !== auditRequest || auditSelection !== selection) {return;}
+    if (body.instanceId !== selection.instanceId || body.jobId !== selection.jobId) {
+      throw new Error("The audit response does not match the selected job and dashboard.");
+    }
+    auditNotice.textContent = body.notice;
+    auditStatus.textContent = body.events.length
+      ? `${body.events.length} retained events. ${body.dropped} older events omitted by the retention limit.`
+      : "No tool events were recorded for this job. Older jobs and non-SDK execution do not have a retroactive audit trail.";
+    auditEvents.replaceChildren();
+    for (const event of body.events) {
+      const item = document.createElement("li");
+      const heading = document.createElement("p");
+      heading.textContent = `${event.timestamp} | ${event.tool} | ${event.phase}: ${event.status}`;
+      item.append(heading);
+      const detail = document.createElement("p");
+      detail.textContent = event.command
+        ? `${event.command} (raw output omitted)`
+        : "Arguments and raw results omitted.";
+      item.append(detail);
+      for (const path of event.paths) {
+        const file = document.createElement("p");
+        const link = document.createElement("a");
+        const absolute = `${body.repository.replaceAll("\\", "/")}/${path.replaceAll("\\", "/")}`;
+        link.href = `vscode://file/${absolute.split("/").map(encodeURIComponent).join("/")}`;
+        link.textContent = path;
+        file.append(event.committedEdits ? "Confirmed file change: " : "Requested file path: ", link);
+        item.append(file);
+      }
+      auditEvents.append(item);
+    }
+  } catch (error) {
+    if (requestId === auditRequest && auditSelection === selection) {
+      auditEvents.replaceChildren();
+      auditStatus.textContent = error.message;
+    }
+  }
+}
+
+function openAudit(jobId, instanceId) {
+  auditSelection = { jobId, instanceId };
+  auditEvents.replaceChildren();
+  auditNotice.textContent = "Read-only recorded execution metadata. Opening this panel does not start or resume a job.";
+  auditStatus.textContent = "Loading the selected job's audit trail.";
+  if (!auditDialog.open) {auditDialog.showModal();}
+  void refreshAudit();
+}
+
+auditButton.addEventListener("click", () => {
+  if (!draftingConversation && observedJobs.has(selectedJobId)) {
+    openAudit(selectedJobId, dashboardInstanceId);
+  }
+});
+document.querySelector("#job-audit-close").addEventListener("click", () => auditDialog.close());
+auditDialog.addEventListener("close", () => {
+  auditSelection = null;
+  auditRequest += 1;
+  auditEvents.replaceChildren();
+  auditButton.focus();
+});
 const expandedJobIds = new Set();
 let renderedEvidenceJobId = null;
 let playwrightEvidenceRequestId = 0;
@@ -1674,6 +1749,8 @@ function renderJob(job, currentActiveJob = job) {
     }
   }
   summaryButton.disabled = !job;
+  auditButton.disabled = !job;
+  auditButton.hidden = !job;
   if (summaryDialog.open) {renderSummary();}
   currentJobFullscreen.disabled = !currentActiveJob;
   currentJobFullscreen.hidden = !currentActiveJob;
@@ -2728,6 +2805,12 @@ async function refresh() {
     const body = await fetchJson("/api/status");
     const instanceChanged = dashboardInstanceId !== body.instanceId;
     dashboardInstanceId = body.instanceId;
+    if (pendingAuditLink) {
+      pendingAuditLink = false;
+      openAudit(auditLink.get("auditJobId"), auditLink.get("auditInstanceId"));
+    } else if (auditDialog.open) {
+      void refreshAudit();
+    }
     if (instanceChanged && repositoryCatalog.length) {
       renderRepositoryCatalog();
     }

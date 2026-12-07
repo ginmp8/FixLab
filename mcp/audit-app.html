@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>FixLab job audit trail</title>
+  <style>
+    :root { color-scheme: light dark; }
+    body { margin: 12px; font: 14px system-ui, sans-serif; color: var(--color-text-primary, CanvasText); background: var(--color-background-primary, Canvas); }
+    button { padding: 6px 10px; margin-right: 8px; }
+    #events { max-height: 360px; overflow: auto; padding-left: 24px; }
+    li { margin-bottom: 12px; overflow-wrap: anywhere; }
+    #notice { font-size: 12px; }
+    code { white-space: pre-wrap; }
+  </style>
+</head>
+<body>
+  <h2>FixLab execution audit</h2>
+  <p id="job">Waiting for the selected job.</p>
+  <button id="show" type="button" aria-controls="events" aria-expanded="false" disabled>View audit trail</button>
+  <button id="refresh" type="button" disabled>Refresh recorded events</button>
+  <p id="status" role="status">Connecting to the chat host.</p>
+  <p id="notice"></p>
+  <ol id="events" hidden></ol>
+  <script>
+    const show = document.querySelector("#show");
+    const refresh = document.querySelector("#refresh");
+    const status = document.querySelector("#status");
+    const events = document.querySelector("#events");
+    let selection = null;
+    let nextId = 0;
+    let connected = false;
+    let canRefresh = false;
+    let reading = false;
+    let livePaused = false;
+    let liveTimer = null;
+    const pending = new Map();
+
+    function scheduleLive() {
+      clearTimeout(liveTimer);
+      liveTimer = null;
+      if (events.hidden || !selection || !connected || !canRefresh || reading ||
+          livePaused || document.visibilityState === "hidden") { return; }
+      liveTimer = setTimeout(() => { void readAudit(); }, 5000);
+    }
+
+    async function readAudit() {
+      if (!selection || !canRefresh || reading) { return; }
+      reading = true;
+      refresh.disabled = true;
+      try {
+        render(await request("tools/call", { name: "fixlab_dashboard_audit", arguments: selection }));
+      } catch (error) {
+        livePaused = true;
+        events.replaceChildren();
+        status.textContent = `${error.message} Live updates paused; refresh explicitly to retry the same job.`;
+      } finally {
+        reading = false;
+        refresh.disabled = !canRefresh;
+        scheduleLive();
+      }
+    }
+
+    function request(method, params) {
+      const id = ++nextId;
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          pending.delete(id);
+          reject(new Error("The chat host did not respond. Use the dashboard fallback link."));
+        }, 10000);
+        pending.set(id, { resolve, reject, timer });
+        window.parent.postMessage({ jsonrpc: "2.0", id, method, params }, "*");
+      });
+    }
+
+    function notify(method, params) {
+      window.parent.postMessage({ jsonrpc: "2.0", method, params }, "*");
+    }
+
+    function render(result) {
+      if (result.isError) {
+        throw new Error("The audit request failed. Read current dashboard status; no work was started.");
+      }
+      const data = result.structuredContent;
+      const owner = data?.selection;
+      if (!owner || !/^[a-f0-9-]{36}$/i.test(owner.jobId) ||
+          !/^[a-f0-9-]{36}$/i.test(owner.instanceId) ||
+          !Number.isInteger(owner.port) || owner.port < 1 || owner.port > 65535 ||
+          typeof owner.repository !== "string" || !Array.isArray(data.audit?.events)) {
+        throw new Error("The host returned no identity-bound audit metadata.");
+      }
+      if (selection && JSON.stringify(selection) !== JSON.stringify(owner)) {
+        throw new Error("The selected job or dashboard changed. Open a fresh audit view.");
+      }
+      selection = owner;
+      document.querySelector("#job").textContent = `Job ${owner.jobId}`;
+      document.querySelector("#notice").textContent = data.audit.notice;
+      status.textContent = data.audit.events.length
+        ? `${data.audit.events.length} retained events; ${data.audit.dropped} older events omitted. Arguments and raw results are omitted.`
+        : "No tool events recorded. Older jobs and non-SDK execution have no retroactive audit.";
+      status.textContent += canRefresh
+        ? livePaused ? " Live updates paused; refresh explicitly to retry the same job."
+          : " Live updates every five seconds while expanded; hiding the trail stops polling."
+        : " This chat host does not support live refresh.";
+      const scrollTop = events.scrollTop;
+      const followLatest = events.scrollHeight - events.clientHeight - scrollTop < 8;
+      events.replaceChildren();
+      for (const event of data.audit.events) {
+        const item = document.createElement("li");
+        const heading = document.createElement("p");
+        heading.textContent = `${event.timestamp} | ${event.tool} | ${event.phase}: ${event.status}`;
+        const detail = document.createElement("code");
+        detail.textContent = event.command ?? "Arguments and raw results omitted.";
+        item.append(heading, detail);
+        for (const path of event.paths) {
+          const file = document.createElement("p");
+          file.textContent = `${event.committedEdits ? "Confirmed file change" : "Requested file path"}: ${path}`;
+          item.append(file);
+        }
+        events.append(item);
+      }
+      events.scrollTop = followLatest ? events.scrollHeight : scrollTop;
+      show.disabled = false;
+      refresh.disabled = !canRefresh || reading;
+    }
+
+    window.addEventListener("message", (event) => {
+      if (event.source !== window.parent || event.data?.jsonrpc !== "2.0") { return; }
+      const message = event.data;
+      if (message.method === undefined && pending.has(message.id) &&
+          (Object.hasOwn(message, "result") || Object.hasOwn(message, "error"))) {
+        const call = pending.get(message.id);
+        pending.delete(message.id);
+        clearTimeout(call.timer);
+        if (message.error) { call.reject(new Error("The chat host rejected the audit request.")); }
+        else { call.resolve(message.result); }
+      } else if (connected && message.method === "ui/notifications/tool-result") {
+        try { render(message.params); scheduleLive(); }
+        catch (error) {
+          livePaused = true;
+          scheduleLive();
+          events.replaceChildren();
+          status.textContent = `${error.message} Live updates paused.`;
+        }
+      } else if (message.method === "ping" && message.id !== undefined) {
+        window.parent.postMessage({ jsonrpc: "2.0", id: message.id, result: {} }, "*");
+      } else if (message.method === "ui/resource-teardown" && message.id !== undefined) {
+        connected = false;
+        canRefresh = false;
+        scheduleLive();
+        refresh.disabled = true;
+        show.disabled = true;
+        for (const call of pending.values()) {
+          clearTimeout(call.timer);
+          call.reject(new Error("The chat audit view was closed."));
+        }
+        pending.clear();
+        window.parent.postMessage({ jsonrpc: "2.0", id: message.id, result: {} }, "*");
+      }
+    });
+
+    show.addEventListener("click", () => {
+      events.hidden = !events.hidden;
+      show.setAttribute("aria-expanded", String(!events.hidden));
+      show.textContent = events.hidden ? "View audit trail" : "Hide audit trail";
+      scheduleLive();
+      if (!events.hidden) {
+        events.scrollTop = events.scrollHeight;
+        livePaused = false;
+        void readAudit();
+      }
+      notify("ui/notifications/size-changed", { height: Math.min(650, document.body.scrollHeight + 24) });
+    });
+    refresh.addEventListener("click", () => {
+      livePaused = false;
+      void readAudit();
+    });
+    document.addEventListener("visibilitychange", scheduleLive);
+
+    request("ui/initialize", {
+      appInfo: { name: "FixLab Audit", version: "1.0.0" },
+      appCapabilities: { availableDisplayModes: ["inline"] },
+      protocolVersion: "2026-01-26"
+    }).then((result) => {
+      if (result?.protocolVersion !== "2026-01-26") {
+        throw new Error("The chat host did not negotiate a supported audit app protocol.");
+      }
+      connected = true;
+      if (["light", "dark"].includes(result.hostContext?.theme)) {
+        document.documentElement.style.colorScheme = result.hostContext.theme;
+      }
+      canRefresh = Boolean(result?.hostCapabilities?.serverTools);
+      notify("ui/notifications/initialized", {});
+      status.textContent = "Waiting for this job's recorded audit data.";
+      notify("ui/notifications/size-changed", { height: 220 });
+    }).catch(() => {
+      status.textContent = "This chat host does not support the audit app. Use the dashboard fallback link.";
+    });
+  </script>
+</body>
+</html>

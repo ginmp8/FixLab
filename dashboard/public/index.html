@@ -40,6 +40,7 @@
         <div id="readiness" class="readiness">Checking repository…</div>
         <button id="current-job-fullscreen" type="button" disabled>Current job full screen</button>
         <button id="job-summary-open" type="button" disabled>View summary</button>
+        <button id="job-audit-open" type="button" disabled hidden>View audit trail</button>
       </header>
 
       <div class="conversation-column" id="chat-view" tabindex="-1">
@@ -589,6 +590,15 @@
       </div>
       <p class="guidance">Recorded evidence for the selected job, refreshed while open. No AI call, test execution, file creation or job changes. Missing findings remain unverified.</p>
       <article id="job-summary-content"></article>
+    </dialog>
+    <dialog id="job-audit-dialog" aria-labelledby="job-audit-title">
+      <div class="section-heading">
+        <h2 id="job-audit-title">Job execution audit trail</h2>
+        <button id="job-audit-close" type="button">Close audit trail</button>
+      </div>
+      <p id="job-audit-notice" class="guidance"></p>
+      <p id="job-audit-status" role="status"></p>
+      <ol id="job-audit-events" class="activity-list"></ol>
     </dialog>
     <dialog id="current-job-dialog" aria-labelledby="current-job-dialog-title">
       <div class="section-heading">

@@ -57,6 +57,8 @@ import { runValidationGate } from "../bin/validation-gate-client.js";
 import { dashboardControl, dashboardConversation } from "../mcp/dashboard-client.js";
 import { compactControlResult, conversationOperations } from "../dashboard/conversation-operations.js";
 import { runJobPreflight } from "../dashboard/preflight.js";
+import { configuredBrowserTargets, selectedBrowserTarget } from "../dashboard/browser-targets.js";
+import { auditToolEvent } from "../dashboard/execution-audit.js";
 import { ticketAutomationPlan, watchTickets } from "../dashboard/ticket-automation.js";
 
 const packageRoot = new URL("..", import.meta.url).pathname.replace(
@@ -3600,6 +3602,13 @@ process.stdin.once("data", (chunk) => {
     config.postWriteApproval.revision === "a".repeat(64) &&
     config.protectedPaths.length === 1 && config.protectedPaths[0].endsWith("session.js");
   process.stdout.write(JSON.stringify({
+    type: "audit", event: {
+      id: "b".repeat(32), timestamp: new Date().toISOString(), phase: "started",
+      tool: "powershell", status: "running", paths: [], committedEdits: false,
+      command: "npm test", detailsOmitted: true
+    }
+  }) + "\\n");
+  process.stdout.write(JSON.stringify({
     type: "usage", usage: { inputTokens: 110, cachedInputTokens: 90, cacheWriteTokens: 20, outputTokens: 5 }
   }) + "\\n");
   process.stdout.write(JSON.stringify({
@@ -3611,6 +3620,7 @@ setInterval(() => {}, 1000);
 `);
   let handle;
   const usage = [];
+  const audit = [];
   t.signal.addEventListener("abort", () => handle?.terminate(), { once: true });
   try {
     handle = createCopilotExecutor({ packageRoot: runtime })({
@@ -3620,6 +3630,7 @@ setInterval(() => {}, 1000);
       fileAccess: { mode: "source-read-write", repository: realpathSync.native(repository), jobId: sessionId },
       inputTokenLimit: 100, protectedPaths: [join(repository, "session.js")],
       onUsage(value) { usage.push(value); },
+      onAudit(value) { audit.push(value); },
       onOutput() {}
     });
     const result = await handle.completion;
@@ -3627,6 +3638,7 @@ setInterval(() => {}, 1000);
     assert.match(result.error.message, /Synthetic input-token ceiling/);
     assert.equal(handle.hasStopped(), true);
     assert.equal(usage[0].inputTokens, 110);
+    assert.equal(audit[0].command, "npm test");
   } finally {
     if (handle && !handle.hasStopped()) {
       handle.terminate();
@@ -4857,6 +4869,132 @@ test("browser-only jobs pass their scope into preflight and do not require an un
     assert.match(prompt, /selected environment/);
     assert.equal(result.body.job.sharedWorkspace, null);
     assert.equal(result.body.job.validation.gates.length, 0);
+  } finally {
+    await dashboard.close();
+    rmSync(repository, { recursive: true, force: true });
+  }
+});
+
+test("job audit trail is read-only, identity-bound and retained across dashboard restart without replay", async () => {
+  const repository = createGitRepository();
+  let launches = 0;
+  const executor = input => {
+    launches += 1;
+    for (const event of [
+      { type: "tool.execution_start", data: { toolCallId: "source-read", toolName: "view",
+        arguments: { path: join(repository, "src", "example.js") } } },
+      { type: "tool.execution_complete", data: { toolCallId: "source-read", success: true,
+        result: { content: "private-source-sentinel" } } }
+    ]) { input.onAudit(auditToolEvent(event, repository)); }
+    return { completion: new Promise(() => {}) };
+  };
+  const first = await startDashboard(repository, executor);
+  let second;
+  try {
+    const created = await jsonRequest(first.url, "/api/jobs", { method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ request: "Inspect a synthetic source file.", mode: "validate-only" }) });
+    assert.equal(created.response.status, 202, created.body.error);
+    const conversation = (await jsonRequest(first.url, "/api/conversation")).body;
+    const link = new URL(conversation.job.auditTrailUrl);
+    assert.equal(link.searchParams.get("auditJobId"), created.body.job.id);
+    const query = `/api/job/audit?jobId=${created.body.job.id}&instanceId=${conversation.instanceId}`;
+    const audit = await jsonRequest(first.url, query);
+    assert.equal(audit.response.status, 200, audit.body.error);
+    assert.equal(audit.body.events.length, 2);
+    assert.equal(audit.body.events[1].tool, "view");
+    assert.doesNotMatch(JSON.stringify(audit.body), /private-source-sentinel/);
+    assert.equal(launches, 1, "viewing audit never executes or resumes work");
+    const unknown = await jsonRequest(first.url, `/api/job/audit?jobId=${randomUUID()}&instanceId=${conversation.instanceId}`);
+    assert.equal(unknown.response.status, 404);
+    await first.dashboard.close();
+    second = await startDashboard(repository, executor);
+    assert.equal((await jsonRequest(second.url, query)).response.status, 409);
+    const fresh = (await jsonRequest(second.url, "/api/conversation")).body;
+    const restored = await jsonRequest(second.url, `/api/job/audit?jobId=${created.body.job.id}&instanceId=${fresh.instanceId}`);
+    assert.equal(restored.response.status, 200, restored.body.error);
+    assert.deepEqual(restored.body.events, audit.body.events);
+    assert.equal(launches, 1);
+  } finally {
+    await (second?.dashboard ?? first.dashboard).close();
+    rmSync(repository, { recursive: true, force: true });
+  }
+});
+
+test("hosted browser targets preserve local defaults and reject unsafe configuration or execution scopes", () => {
+  const profile = validProfile();
+  profile.browserAutomation.targets = {
+    "hosted-dev": { environment: "dev", url: "https://portal.dev.example.test/",
+      statusPaths: [".auth/dev/hosted/state.json", ".auth/dev/hosted/edge-profile"] }
+  };
+  assert.equal(selectedBrowserTarget(profile, "", "dev", "fix-and-validate"), null);
+  assert.equal(selectedBrowserTarget(profile, "hosted-dev", "dev", "playwright-only").url, "https://portal.dev.example.test");
+  assert.throws(() => selectedBrowserTarget(profile, "hosted-dev", "dev", "fix-and-validate"), /browser-only/);
+  assert.throws(() => selectedBrowserTarget(profile, "hosted-dev", "sit", "playwright-only"), /selected environment/);
+  assert.throws(() => selectedBrowserTarget(profile, "https://unknown.test/", "dev", "playwright-only"), /profile-approved/);
+  for (const url of ["http://portal.dev.example.test/", "https://u:p@example.test/", "https://example.test/path", "https://example.test/?q=1"]) {
+    const invalid = structuredClone(profile);
+    invalid.browserAutomation.targets["hosted-dev"].url = url;
+    assert.throws(() => configuredBrowserTargets(invalid), /HTTPS origins/);
+  }
+  const shared = structuredClone(profile);
+  shared.browserAutomation.authentication.statusPaths = [".auth/dev/hosted/state.json"];
+  assert.throws(() => configuredBrowserTargets(shared), /separate/);
+  const malformed = structuredClone(profile);
+  malformed.browserAutomation.authentication.statusPaths = [null];
+  assert.throws(() => configuredBrowserTargets(malformed), /array of strings/);
+});
+
+test("hosted browser-only jobs pin the requested deployed target and deny writes or local startup", async () => {
+  const repository = createRepository();
+  const profile = validProfile();
+  profile.browserAutomation.testSynthesis.defaultDataSource = "non-production-read-only";
+  profile.browserAutomation.testSynthesis.mutationMode = "none";
+  profile.browserAutomation.targets = {
+    "hosted-dev": { environment: "dev", url: "https://portal.dev.example.test/",
+      statusPaths: [".auth/dev/hosted/state.json", ".auth/dev/hosted/edge-profile"] }
+  };
+  writeFileSync(join(repository, ".github", "fixlab", "repository-profile.json"), JSON.stringify(profile));
+  let execution;
+  let finish;
+  const { dashboard, url } = await startDashboard(repository, input => {
+    execution = input;
+    return { completion: new Promise(resolve => { finish = resolve; }), terminate() { finish({ code: 130 }); } };
+  });
+  try {
+    for (const extra of [
+      { mode: "fix-and-validate" }, { allowDevWrites: true }, { allowPostRequests: true },
+      { prestartFrontend: true }, { manualLocalhostTest: true }, { testMutationMode: "intercepted" }
+    ]) {
+      const denied = await jsonRequest(url, "/api/jobs", { method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ request: "Test deployed DEV.", mode: "playwright-only",
+          targetEnvironment: "dev", browserTarget: "hosted-dev", ...extra }) });
+      assert.equal(denied.response.status, 400, JSON.stringify(extra));
+    }
+    for (const request of [
+      "Validate https://unapproved.example.test/ without localhost fallback.",
+      "Validate https://portal.dev.example.test/ and https://unapproved.example.test/.",
+      "Validate https://user:secret@portal.dev.example.test/."
+    ]) {
+      const denied = await jsonRequest(url, "/api/jobs", { method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ request, mode: "playwright-only" }) });
+      assert.equal(denied.response.status, 400);
+    }
+    const accepted = await jsonRequest(url, "/api/jobs", { method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ request: "Run browser-only read-only validation against https://portal.dev.example.test/items?q=1.",
+        mode: "playwright-only" }) });
+    assert.equal(accepted.response.status, 202, accepted.body.error);
+    assert.equal(accepted.body.job.browserTarget, "hosted-dev");
+    assert.equal(accepted.body.job.targetEnvironment, "dev");
+    assert.equal(accepted.body.job.testEvidence.selectedMutationMode, "none");
+    assert.equal(execution.browserTarget, "hosted-dev");
+    const authentication = await jsonRequest(url, "/api/playwright/status");
+    assert.deepEqual(authentication.body.paths.map(path => path.path), profile.browserAutomation.targets["hosted-dev"].statusPaths);
+    assert.match(execution.prompt, /Hosted browser-only target: https:\/\/portal\.dev\.example\.test/);
+    assert.match(execution.prompt, /Do not start local applications or fall back to localhost/);
   } finally {
     await dashboard.close();
     rmSync(repository, { recursive: true, force: true });
