@@ -934,11 +934,11 @@ non-production origins. Each target declares an approved `environment`, root
 target authentication. `dataSafety.productionAllowed` must be false. Dashboard
 `browserTarget` selection is admitted only for `playwright-only` and that exact
 environment. Authentication proof, browser ownership, saved jobs and compiled
-Generated journeys all use the selected target. The executor receives
+generated journeys all use the selected target. The executor receives
 `FIXLAB_BROWSER_TARGET`; local defaults are unchanged. Hosted generated
 configurations disable inherited Playwright `webServer` startup commands.
-Hosted checks never
-authorize writes or local fallback, and cannot validate unpublished changes.
+Hosted checks never authorize writes or local fallback, and cannot validate
+unpublished changes.
 
 Native SDK tool starts and completions pass through a separate validated audit
 frame, not assistant text or `FIXLAB_ACTIVITY` summaries. The dashboard retains
