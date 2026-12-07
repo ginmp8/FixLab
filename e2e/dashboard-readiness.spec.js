@@ -3445,14 +3445,22 @@ test("job audit button and chat fallback link show the pinned trail without muta
   const event = { timestamp: "2026-01-01T00:00:00.000Z", tool: "edit",
     phase: "completed", status: "failed", command: null, committedEdits: true, paths: ["src\\example.js"] };
   let owner = "workspace-owner";
-  await page.route("**/api/job/audit?*", route => {
+  let auditReads = 0;
+  let concurrentReads = 0;
+  let maximumReads = 0;
+  await page.route("**/api/job/audit?*", async route => {
+    auditReads += 1;
+    concurrentReads += 1;
+    maximumReads = Math.max(maximumReads, concurrentReads);
+    if (auditReads === 1) { await new Promise(resolve => setTimeout(resolve, 1800)); }
     const query = new URL(route.request().url()).searchParams;
     expect(query.get("jobId")).toBe(job.id);
     const matches = query.get("instanceId") === owner;
-    return route.fulfill({ status: matches ? 200 : 409, contentType: "application/json",
+    await route.fulfill({ status: matches ? 200 : 409, contentType: "application/json",
       body: JSON.stringify(matches ? { jobId: job.id, instanceId: owner, repository: "C:\\code\\alpha",
         events: [event], dropped: 2, notice: "Actual SDK events; raw results omitted." }
         : { error: "The dashboard instance changed. Obtain a fresh audit link." }) });
+    concurrentReads -= 1;
   });
   await page.goto(baseUrl);
   await page.getByRole("button", { name: "View audit trail", exact: true }).click();
@@ -3461,6 +3469,7 @@ test("job audit button and chat fallback link show the pinned trail without muta
   await expect(page.locator("#job-audit-events")).toContainText("Confirmed file change");
   await expect(page.locator("#job-audit-events a")).toHaveText("src\\example.js");
   await expect(page.locator("#job-audit-status")).toContainText("2 older events omitted");
+  expect(maximumReads).toBe(1);
   await page.getByRole("button", { name: "Close audit trail", exact: true }).click();
   await page.goto(`${baseUrl}/?auditJobId=${job.id}&auditInstanceId=workspace-owner`);
   await expect(page.locator("#job-audit-dialog")).toBeVisible();

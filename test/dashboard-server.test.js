@@ -4940,6 +4940,20 @@ test("hosted browser targets preserve local defaults and reject unsafe configura
   const shared = structuredClone(profile);
   shared.browserAutomation.authentication.statusPaths = [".auth/dev/hosted/state.json"];
   assert.throws(() => configuredBrowserTargets(shared), /separate/);
+  for (const path of [".auth/dev/cache/../hosted/state.json",
+    join(process.cwd(), "browser", ".auth", "dev", "hosted", "state.json")]) {
+    const aliased = structuredClone(profile);
+    aliased.browserAutomation.workingDirectory = "browser";
+    aliased.browserAutomation.authentication.statusPaths = [path];
+    assert.throws(() => configuredBrowserTargets(aliased, process.cwd()), /separate/);
+  }
+  const uppercase = structuredClone(profile);
+  uppercase.environments = ["DEV"];
+  assert.equal(configuredBrowserTargets(uppercase)["hosted-dev"].environment, "DEV");
+  assert.equal(selectedBrowserTarget(uppercase, "hosted-dev", "dev", "playwright-only").environment, "DEV");
+  uppercase.browserAutomation.targets["hosted-dev"].environment = "DEV";
+  uppercase.environments = ["dev"];
+  assert.equal(selectedBrowserTarget(uppercase, "hosted-dev", "DEV", "playwright-only").environment, "dev");
   const malformed = structuredClone(profile);
   malformed.browserAutomation.authentication.statusPaths = [null];
   assert.throws(() => configuredBrowserTargets(malformed), /array of strings/);

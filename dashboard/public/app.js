@@ -1224,15 +1224,20 @@ const auditNotice = document.querySelector("#job-audit-notice");
 const auditStatus = document.querySelector("#job-audit-status");
 let auditSelection = null;
 let auditRequest = 0;
+let auditRead = null;
 const auditLink = new URLSearchParams(window.location.search);
 let pendingAuditLink = auditLink.has("auditJobId");
 
 async function refreshAudit() {
-  if (!auditSelection) {return;}
+  if (!auditSelection || auditRead) {return;}
   const selection = auditSelection;
   const requestId = ++auditRequest;
+  const controller = new AbortController();
+  auditRead = controller;
+  const timeout = setTimeout(() => controller.abort(new Error("The audit read timed out. The next status refresh will retry.")), 10000);
   try {
-    const body = await fetchJson(`/api/job/audit?jobId=${encodeURIComponent(selection.jobId)}&instanceId=${encodeURIComponent(selection.instanceId)}`);
+    const body = await fetchJson(`/api/job/audit?jobId=${encodeURIComponent(selection.jobId)}&instanceId=${encodeURIComponent(selection.instanceId)}`,
+      { signal: controller.signal });
     if (requestId !== auditRequest || auditSelection !== selection) {return;}
     if (body.instanceId !== selection.instanceId || body.jobId !== selection.jobId) {
       throw new Error("The audit response does not match the selected job and dashboard.");
@@ -1268,10 +1273,15 @@ async function refreshAudit() {
       auditEvents.replaceChildren();
       auditStatus.textContent = error.message;
     }
+  } finally {
+    clearTimeout(timeout);
+    if (auditRead === controller) {auditRead = null;}
   }
 }
 
 function openAudit(jobId, instanceId) {
+  auditRead?.abort();
+  auditRead = null;
   auditSelection = { jobId, instanceId };
   auditEvents.replaceChildren();
   auditNotice.textContent = "Read-only recorded execution metadata. Opening this panel does not start or resume a job.";
@@ -1287,6 +1297,8 @@ auditButton.addEventListener("click", () => {
 });
 document.querySelector("#job-audit-close").addEventListener("click", () => auditDialog.close());
 auditDialog.addEventListener("close", () => {
+  auditRead?.abort();
+  auditRead = null;
   auditSelection = null;
   auditRequest += 1;
   auditEvents.replaceChildren();

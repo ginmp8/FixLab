@@ -947,6 +947,8 @@ diffs, browser state, protected paths and symlink escapes. Completed events can
 show committed edits even on partial failures. Audit metadata is persisted in
 job snapshots and exposed through a read-only job/instance-bound endpoint.
 Truncation and unavailable coverage are explicit.
+Dashboard polling serializes audit reads with a ten-second timeout and aborts
+stale requests when closing the panel or changing its pinned selection.
 
 The MCP audit tool returns sanitized structured data plus a text fallback and
 declares a static `ui://fixlab/job-audit` MCP App resource. UI metadata is offered

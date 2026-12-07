@@ -266,7 +266,7 @@ export function issuePlanConfiguration(repository, profile, environment, allowPr
     const child = relative(cwd, directory);
     requireValue(child && child !== ".." && !child.startsWith(`..${sep}`) && !isAbsolute(child),
       "Generated journeys must be beneath the configured browser working directory.");
-    const target = selectedBrowserTarget(profile, browserTarget, selected, "playwright-only");
+    const target = selectedBrowserTarget(profile, browserTarget, selected, "playwright-only", repository);
     const url = new URL(target?.url ?? profile.applications?.frontend?.healthUrl);
     requireValue(["http:", "https:"].includes(url.protocol) && (target || ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)) &&
       !url.username && !url.password && !url.search && !url.hash && url.pathname === "/",

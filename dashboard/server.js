@@ -303,7 +303,7 @@ function validateProfile(profile, repository, requireAuthentication) {
       !["browser", "api"].includes(browserAutomation.mode)) {
     missing.push("browserAutomation.mode (browser or api)");
   }
-  try { configuredBrowserTargets(profile); }
+  try { configuredBrowserTargets(profile, repository); }
   catch (error) { missing.push(`browserAutomation.targets (${error.message})`); }
 
   if (!application || typeof application !== "object" || Array.isArray(application)) {
@@ -3360,7 +3360,7 @@ function playwrightAuthenticationConfig(repository, { apiProof = false, job } = 
   const authentication = apiProof ? {
     ...browserAuthentication, ...browserAutomation.apiAuthentication
   } : browserAuthentication;
-  const target = selectedBrowserTarget(profile, job?.browserTarget, job?.targetEnvironment, job?.mode);
+  const target = selectedBrowserTarget(profile, job?.browserTarget, job?.targetEnvironment, job?.mode, repository);
   const workingDirectory = resolveContainedPath(
     repository,
     browserAutomation.workingDirectory ??
@@ -4420,7 +4420,7 @@ export function createDashboardServer({
     const analysisSources = configuredAnalysisEvidence(resolvedRepository, currentProfile, job.targetEnvironment);
     const evidenceContext = analysisEvidenceContext(analysisSources);
     if (evidenceContext) { prompt += `\n\n${evidenceContext}`; }
-    const hostedTarget = selectedBrowserTarget(currentProfile, job.browserTarget, job.targetEnvironment, job.mode);
+    const hostedTarget = selectedBrowserTarget(currentProfile, job.browserTarget, job.targetEnvironment, job.mode, resolvedRepository);
     const issueConfiguration = issuePlanConfiguration(resolvedRepository, currentProfile, job.targetEnvironment, false, job.browserTarget);
     const issuePlans = issuePlanContext(issueConfiguration);
     if (issuePlans) { prompt += `\n\n${issuePlans}`; }
@@ -7495,7 +7495,7 @@ ${validation.gates.some(gate => gate.liveTestPhase) ? "- Staged DEV validation: 
           if (requestedUrls.some(url => !safeRuntimeText(url.href, 3000))) {
             throw new Error("Hosted browser request URLs must not contain credentials or private authentication data.");
           }
-          const matches = Object.entries(configuredBrowserTargets(repositoryProfile)).filter(([, target]) =>
+          const matches = Object.entries(configuredBrowserTargets(repositoryProfile, resolvedRepository)).filter(([, target]) =>
             requestedUrls.some(url => !url.username && !url.password &&
               url.origin === new URL(target.url).origin));
           if (matches.length > 1) { throw new Error("Select one explicit hosted browserTarget."); }
@@ -7506,9 +7506,9 @@ ${validation.gates.some(gate => gate.liveTestPhase) ? "- Staged DEV validation: 
           }
         }
         if (browserTarget && browserTarget !== "local" && !targetEnvironment) {
-          targetEnvironment = configuredBrowserTargets(repositoryProfile)[browserTarget]?.environment ?? "";
+          targetEnvironment = configuredBrowserTargets(repositoryProfile, resolvedRepository)[browserTarget]?.environment ?? "";
         }
-        hostedTarget = selectedBrowserTarget(repositoryProfile, browserTarget, targetEnvironment, body.mode);
+        hostedTarget = selectedBrowserTarget(repositoryProfile, browserTarget, targetEnvironment, body.mode, resolvedRepository);
         if (hostedTarget && body.browserTarget === undefined &&
             requestedUrls.some(url => url.username || url.password || url.origin !== hostedTarget.url)) {
           throw new Error("URL-based hosted validation must name one approved origin without credentials or conflicting targets.");
