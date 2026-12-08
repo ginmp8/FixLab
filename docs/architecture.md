@@ -1162,6 +1162,16 @@ API-only and unit-only profiles never infer browser startup from a gate's
 Interactive CLI sessions use the equivalent packaged agent guidance without
 adding component metadata to Windows' bounded interactive command line.
 
+The same shared guidance plans branch-aware regressions: trace overlapping
+conditions and earlier returns, then parameterize the nearest existing tests
+over the reported case and, where applicable, directly affected combined variants
+and one unchanged sibling. Assertions check observable values, not only successful responses or
+column labels. This is bounded coverage, not an exhaustive Cartesian matrix or
+an excuse to repeat unchanged successful checks. Read-only and explicitly
+deferred validation remain authoritative. CLI, dashboard and packaged/initialized
+agent contracts are covered by parity and generated-prompt regression tests;
+the guidance does not mechanically prove an agent's chosen coverage is complete.
+
 The dashboard job form does not request optional folder preflight. An API/control
 client can explicitly set job `permissionPreflight` to pause before executor
 admission and use the existing exact-folder review/approval flow. It grants nothing by

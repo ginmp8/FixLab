@@ -9890,6 +9890,9 @@ test("unverified drafts bypass neither validation evidence nor merge policy and 
     assert.equal(started.body.job.useDeployedBackend, true);
     assert.match(prompt, /Explicit unverified draft/);
     assert.match(prompt, /useDeployedBackend=true/);
+    assert.match(prompt, /earlier returns and overlapping predicates/u);
+    assert.match(prompt, /Read-only and deferred-validation contracts remain authoritative/u);
+    assert.match(prompt, /without running local checks or live tests/u);
     for (const stage of ["intake", "diagnosis", "fix", "review"]) {
       emit("stdout", `FIXLAB_STAGE|${stage}|passed|Code and effective diff reviewed\n`);
     }
@@ -10273,6 +10276,13 @@ test("dashboard automatically routes component-only profiles and supplies bounde
     assert.doesNotMatch(prompt, /"component":"frontend"/);
     assert.match(prompt, /complete verified Git diff, not report keywords/);
     assert.match(prompt, /automatic component mappings/);
+    assert.match(prompt, /earlier returns and overlapping predicates/u);
+    assert.match(prompt, /directly affected combined variants and one unchanged sibling/u);
+    assert.match(prompt, /small parameterized case set in existing tests/u);
+    assert.match(prompt, /Assert observable values, not just HTTP success or column names/u);
+    assert.match(prompt, /Do not generate a Cartesian matrix or rerun unchanged successful checks/u);
+    assert.match(prompt, /Read-only and deferred-validation contracts remain authoritative/u);
+    assert.match(prompt, /Do not edit files/u);
     writeFileSync(join(repository, "api", "src", "Service.cs"), "fixed");
     const excluded = await post("/api/validation/run", { jobId, gateId: "frontend-tests", repository });
     assert.equal(excluded.body.outcome, "not-applicable");

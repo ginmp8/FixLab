@@ -143,7 +143,14 @@ test("focused retrieval and automatic affected-surface guidance stay aligned acr
       /complete verified Git diff, not report keywords/u, /nearest existing regression/u,
       /bounded symbol\/file reads/u, /explicitly required gates/u,
       /strict mode and explicit full\/UI requests/u, /cache source contents/u,
-      /required local API\/runtime verification/u
+      /required local API\/runtime verification/u,
+      /Branch-aware regressions/u, /earlier returns and overlapping predicates/u,
+      /Cover the reported case and, where applicable/u,
+      /directly affected combined variants and one unchanged sibling/u,
+      /small parameterized case set in existing tests/u,
+      /Assert observable values, not just HTTP success or column names/u,
+      /Do not generate a Cartesian matrix or rerun unchanged successful checks/u,
+      /Read-only and deferred-validation contracts remain authoritative/u
     ]) {
       assert.match(content, contract, entryPoint);
     }

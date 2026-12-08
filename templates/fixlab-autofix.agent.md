@@ -280,6 +280,14 @@ require it. Mark inapplicable startup/live stages skipped, never passed;
 required local API/runtime verification still needs the changed checkout and
 legitimate authentication.
 
+Branch-aware regressions: trace earlier returns and overlapping predicates
+before accepting a fix. Cover the reported case and, where applicable, directly
+affected combined variants and one unchanged sibling with a small parameterized
+case set in existing tests. Assert observable values, not just HTTP success or
+column names.
+Do not generate a Cartesian matrix or rerun unchanged successful checks.
+Read-only and deferred-validation contracts remain authoritative.
+
 Before validation in a new isolated worktree, plan `fixlab onboard WORKTREE
 --from SOURCE --runtime RUNTIME`. After scoped setup approval, add `--yes`.
 The source profile declares non-sensitive configuration in `worktreeSetup.files`.
