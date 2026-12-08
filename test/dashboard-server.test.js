@@ -320,6 +320,8 @@ test("authentication diagnostics classify split output without retaining private
     ["Executable doesn't exist at private-browser-path", "browser-unavailable"],
     ["ProcessSingleton: browser profile is busy", "browser-profile-busy"],
     ["AADSTS53003: private identity and challenge", "authentication-required"],
+    ["FAIL: browser identity proof at fresh-graph-proof (portal-module-network-fetch-failed).", "portal-module-unavailable"],
+    ["FAIL: browser identity proof at portal-account (portal-module-unavailable).", "portal-module-unavailable"],
     ["Error: No tests found", "configuration-error"],
     ["TimeoutError: private page locator timed out", "timeout"],
     ["Unrecognized private authentication failure", "unknown"]
@@ -5198,6 +5200,68 @@ test("hosted browser-only jobs pin the requested deployed target and deny writes
     assert.deepEqual(authentication.body.paths.map(path => path.path), profile.browserAutomation.targets["hosted-dev"].statusPaths);
     assert.match(execution.prompt, /Hosted browser-only target: https:\/\/portal\.dev\.example\.test/);
     assert.match(execution.prompt, /Do not start local applications or fall back to localhost/);
+  } finally {
+    await dashboard.close();
+    rmSync(repository, { recursive: true, force: true });
+  }
+});
+
+test("loads Azure DevOps intake before browser sign-in without admitting live tests", async () => {
+  const repository = createGitRepository();
+  const profile = validProfile({
+    azureDevOps: { organization: "profile-org", project: "Profile Project" }
+  });
+  profile.browserAutomation.authentication = {
+    required: true, command: "node authenticate.js", statusPaths: [".auth/state.json"]
+  };
+  const profilePath = join(repository, ".github", "fixlab", "repository-profile.json");
+  writeFileSync(profilePath, JSON.stringify(profile));
+  let calls = 0;
+  let rejectIntake = false;
+  const workItemLoader = async ({ profile: loadedProfile }) => {
+    calls += 1;
+    assert.deepEqual(loadedProfile.azureDevOps, profile.azureDevOps);
+    if (rejectIntake) {
+      throw new Error("Azure DevOps sign-in is required.");
+    }
+    return {
+      id: 71, title: "Pending browser sign-in", description: "Feature requirement",
+      acceptanceCriteria: "Expected result", state: "Active", workItemType: "User Story",
+      webUrl: "https://dev.azure.com/profile-org/Profile%20Project/_workitems/edit/71"
+    };
+  };
+  const { dashboard, url } = await startDashboard(
+    repository, () => assert.fail("Intake must not start an executor"), workItemLoader
+  );
+  const load = () => jsonRequest(url, "/api/azure-devops/load", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ workItem: "71" })
+  });
+  try {
+    assert.equal(inspectRepository(repository).configurationReady, true);
+    assert.equal(inspectRepository(repository).profileReady, false);
+    const loaded = await load();
+    assert.equal(loaded.response.status, 200, loaded.body.error);
+    assert.equal(loaded.body.workItem.id, 71);
+    assert.equal(calls, 1);
+    assert.equal(validateLiveTestProfile(profile, repository).ok, false);
+    const live = await jsonRequest(url, "/api/jobs", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ request: "Validate the loaded story.", mode: "playwright-only" })
+    });
+    assert.equal(live.response.status, 400, JSON.stringify(live.body));
+    assert.match(live.body.error, /authentication is not ready/u);
+    rejectIntake = true;
+    const denied = await load();
+    assert.equal(denied.response.status, 400);
+    assert.match(denied.body.error, /Azure DevOps sign-in is required/u);
+    assert.equal(calls, 2);
+    profile.browserAutomation.dataSafety.productionAllowed = true;
+    writeFileSync(profilePath, JSON.stringify(profile));
+    const invalid = await load();
+    assert.equal(invalid.response.status, 400);
+    assert.match(invalid.body.error, /productionAllowed/u);
+    assert.equal(calls, 2, "Invalid configuration must not reach the ADO transport.");
   } finally {
     await dashboard.close();
     rmSync(repository, { recursive: true, force: true });

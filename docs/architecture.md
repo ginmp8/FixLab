@@ -87,7 +87,10 @@ unverified/deferred local checks; ready publication and explicit live modes stay
 blocked until their prerequisites are met. Configuration-ready profiles retain
 their reviewed environment and staged phase plan while sign-in is pending,
 as well as the inspected DEV/PPE/POST-base setup status and errors, without
-inferring explicit DEV consent or live proof. A business-write command must have a
+inferring explicit DEV consent or live proof. ADO work-item intake requires valid
+repository configuration and its own authenticated transport, not completed
+browser sign-in. Loading metadata does not start a job or satisfy live-test
+authentication. A business-write command must have a
 durable dashboard history destination and successfully record its attempt before
 dispatch. Missing history and persistence errors both block the command.
 Business runners receive a fresh gate-owned, job-bound guarded browser channel
@@ -581,7 +584,8 @@ Authentication helper output is classified transiently into fixed reason codes
 and recovery guidance for missing dependencies/browser executables, busy
 profiles, sign-in/access restrictions, configuration errors, timeouts or unknown
 failures. Raw output is never returned, logged or persisted. Both dashboard and
-connected tools expose the safe reason; this neither retries authentication nor
+connected tools expose the safe reason, including sanitized local-portal
+authentication-module load failures; this neither retries authentication nor
 grants permissions or changes browser ownership.
 
 Native runtime request classification supplies redacted, reason-specific

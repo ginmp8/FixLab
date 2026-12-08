@@ -3480,6 +3480,8 @@ export function createAuthenticationDiagnostics() {
       message: "Inspect the configured helper and missing repository dependencies. Use the approved repository restore command only when needed, then rerun the failed prerequisite." },
     { reason: "browser-unavailable", pattern: /Executable doesn't exist|playwright install/iu,
       message: "The configured browser executable is unavailable. Verify the repository's browser/channel and use its approved browser setup; preserve existing sessions." },
+    { reason: "portal-module-unavailable", pattern: /\bportal-module-(?:unavailable|network-fetch-failed)\b/iu,
+      message: "The local portal authentication module could not load. Check the configured frontend and its module requests before retrying sign-in. Preserve genuine identity proof and the existing browser profile; do not copy browser state or bypass authentication." },
     { reason: "configuration-error", pattern: /No tests found|Project.{0,100}not found|Cannot find.{0,40}(?:config|configuration)/iu,
       message: "Check the configured working directory, test/config paths and selected project against the repository. Repair only authorized setup or job-owned transient journeys." },
     { reason: "timeout", pattern: /TimeoutError|Timeout.{0,80}exceeded|ETIMEDOUT/iu,
@@ -5989,7 +5991,7 @@ ${validation.gates.some(gate => gate.liveTestPhase) ? "- Staged DEV validation: 
         }
         body = await readJsonBody(request);
         const readiness = inspectRepository(resolvedRepository);
-        if (!readiness.profileReady) {
+        if (!readiness.configurationReady) {
           throw new Error(readiness.error);
         }
         const profile = azureDevOpsProfile(
