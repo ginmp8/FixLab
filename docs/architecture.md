@@ -155,6 +155,11 @@ boundaries before and after ASCII URL whitespace normalization. Separate quoted
 source values and HTML attributes cannot join a public URL to an unrelated email.
 Valid serialized strings are checked independently by the bounded JSON decoder;
 remaining command content is checked through that decoder before retention.
+Adjacent shell URL segments are checked for a continuing authority before a
+quoted prefix is treated as an independent serialized value. Quoted option
+suffixes remain part of that authority, without joining separate source fields
+or HTML links. Continuation results are cached per quote scope and share a
+bounded scan budget; an exhausted budget rejects or omits the candidate.
 Literal quotes inside actual userinfo remain protected. Candidate matching uses
 ordered quote scopes and bounded offset lookup rather than rescanning every
 quoted value or normalized suffix.

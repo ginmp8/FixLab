@@ -9,6 +9,7 @@ import {
   runtimeConversationQuestion,
   runtimePermissionPrompt,
   runtimeQuestionPrompt,
+  safeRuntimeText,
   validateRuntimeUsage
 } from "../dashboard/runtime-requests.js";
 import { createCopilotClient, extensionLaunchProvider, runCopilotSession } from "../dashboard/copilot-session.js";
@@ -164,6 +165,9 @@ test("authorization source identifiers are reviewable without exposing authoriza
     JSON.stringify('const contacts = ["https://example.invalid","support@example.invalid"];'),
     JSON.stringify(JSON.stringify('const contacts = ["https://example.invalid","support@example.invalid"];')),
     "const contacts = ['https://example.invalid','support@example.invalid'];",
+    'const contacts = {"https://example.invalid":"support@example.invalid"};',
+    "const contacts = {'https://example.invalid':'support@example.invalid'};",
+    'const url="https://example.invalid",owner="support@example.invalid";',
     '<a href="https://example.invalid">support@example.invalid</a>',
     "<a href='https://example.invalid'>support@example.invalid</a>"
   ]) {
@@ -232,6 +236,40 @@ test("authorization source identifiers are reviewable without exposing authoriza
   });
   assert.deepEqual(oversized.blockedReasons, ["oversized"]);
   assert.equal(oversized.canUseFileTrust, true);
+});
+
+test("shell URL authorities retain credential checks across adjacent quoted segments", () => {
+  const commands = [];
+  for (const quote of ['"', "'"]) {
+    for (const suffix of [
+      ":suffix@example.invalid",
+      ':"suffix"@example.invalid',
+      ":'suffix'@example.invalid",
+      ':"suffix@example.invalid"',
+      ':"suffix@tail@example.invalid"',
+      ":suffix,\tcontinued@example.invalid"
+    ]) {
+      commands.push(`node inspect.mjs --url=${quote}https://reviewer:synthetic-private-value${quote}${suffix}`);
+    }
+  }
+  commands.push('"https://reviewer:synthetic-private-value":suffix@example.invalid');
+  for (const command of commands) {
+    for (const text of [command, JSON.stringify(command), JSON.stringify(JSON.stringify(command))]) {
+      assert.equal(safeRuntimeText(text), false, "Adjacent shell segments must not hide URL userinfo.");
+    }
+    const prompt = runtimePermissionPrompt({ kind: "shell", fullCommandText: command });
+    assert.equal(prompt.canApprove, false);
+    assert.equal(prompt.canUseFileTrust, false);
+    assert.ok(prompt.blockedReasons.includes("sensitive-content"));
+    assert.doesNotMatch(prompt.details, /synthetic-private-value/);
+  }
+  for (const command of [
+    'node inspect.mjs --url="https://example.invalid" --owner="support@example.invalid"',
+    'node inspect.mjs --url="https://example.invalid/path" --owner="support@example.invalid"'
+  ]) {
+    assert.equal(safeRuntimeText(command), true);
+    assert.equal(runtimePermissionPrompt({ kind: "shell", fullCommandText: command }).canApprove, true);
+  }
 });
 
 test("typed boolean authorization state is reviewable without exposing credential assignments", () => {

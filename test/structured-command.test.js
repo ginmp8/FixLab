@@ -178,6 +178,10 @@ test("structured execution keeps compact diagnostics and redacted evidence", asy
             `console.log(${JSON.stringify("<a href='https://example.invalid'>support@example.invalid</a>")});`,
             `console.log(${JSON.stringify('{"https://reviewer:uri-key-private@example.invalid": "label"}')});`,
             `console.log(${JSON.stringify('Recorded "change: {"url":"https://reviewer:uri-quote-prefix-private@example.invalid"}')});`,
+            `console.log(${JSON.stringify('node inspect.mjs --url="https://reviewer:uri-shell-segment-private":suffix@example.invalid')});`,
+            `console.log(${JSON.stringify("node inspect.mjs --url='https://reviewer:uri-single-segment-private':suffix@example.invalid")});`,
+            `console.log(${JSON.stringify('node inspect.mjs --url="https://reviewer:uri-quoted-tail-private":"suffix@example.invalid"')});`,
+            `console.log(${JSON.stringify('node inspect.mjs --url="https://reviewer:synthetic":"first@uri-last-at-private@example.invalid"')});`,
             "console.log('Safe local http://localhost:3000');",
             "console.log('Readable after local address.');",
             `console.log(${JSON.stringify('"AccountKey"\nReadable diagnostic after a key discussion')});`,
@@ -259,6 +263,7 @@ test("structured execution keeps compact diagnostics and redacted evidence", asy
     assert.doesNotMatch(stdoutEvidence, /diff-separator-private/u);
     assert.doesNotMatch(stdoutEvidence, /stream-limit-private/u);
     assert.doesNotMatch(stdoutEvidence, /uri-key-private|uri-quote-prefix-private/u);
+    assert.doesNotMatch(stdoutEvidence, /uri-shell-segment-private|uri-single-segment-private|uri-quoted-tail-private|uri-last-at-private/u);
     assert.match(stdoutEvidence, /Readable after URL line limit\./u);
     assert.match(stdoutEvidence, /Authorization: \[REDACTED\]/);
     assert.match(stdoutEvidence, /"token":\[REDACTED\]/);

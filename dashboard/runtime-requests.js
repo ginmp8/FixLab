@@ -100,6 +100,39 @@ function quotedUrlBoundary(value, candidate) {
   return framed && (right > candidate.end || /[,;)\]}:=]/u.test(value[right]));
 }
 
+function quotedAuthorityContinuation(value, scope, limit) {
+  let left = scope.index - 1;
+  while (left >= 0 && /[ \t]/u.test(value[left])) { left--; }
+  let start = left;
+  while (start > 0 && /[\w-]/u.test(value[start - 1])) { start--; }
+  const shellArgument = value[left] === "=" &&
+    /^--?[A-Za-z][\w-]*$/u.test(value.slice(start, left)) &&
+    (start === 0 || /\s/u.test(value[start - 1]));
+  let quote = "";
+  let escaped = false;
+  let scanned = 0;
+  let end = null;
+  for (let index = scope.end; index < value.length; index++) {
+    if (++scanned > limit) { return { limit: true }; }
+    const character = value[index];
+    if (/[\t\r\n]/u.test(character)) { continue; }
+    if (/[\/\s]/u.test(character) ||
+        (!quote && (/[<>;]/u.test(character) ||
+          (!shellArgument && /[,()[\]{}]/u.test(character))))) { break; }
+    if (character === "@" && (!quote || shellArgument)) {
+      end = index + 1;
+    }
+    if (escaped) { escaped = false; continue; }
+    if (character === "\\") { escaped = true; continue; }
+    if (quote) {
+      if (character === quote) { quote = ""; }
+    } else if (character === '"' || character === "'") {
+      quote = character;
+    }
+  }
+  return { end, scanned };
+}
+
 export function credentialUrlSpans(value) {
   if (!/h[\t\r\n]*t[\t\r\n]*t[\t\r\n]*p(?:[\t\r\n]*s)?[\t\r\n]*:[\t\r\n]*\/[\t\r\n]*\//iu.test(value)) {
     return [];
@@ -128,6 +161,8 @@ export function credentialUrlSpans(value) {
   scopes.sort((a, b) => a.index - b.index);
   const spans = [];
   const active = [];
+  const continuations = new Map();
+  let continuationBudget = 16 * value.length;
   let cursor = 0;
   for (const scheme of normalized.matchAll(/https?:\/\//giu)) {
     const start = offsets[scheme.index];
@@ -136,15 +171,23 @@ export function credentialUrlSpans(value) {
     }
     while (active.length && active.at(-1).end <= start) { active.pop(); }
     const scope = active.at(-1);
-    // Valid serialized strings are checked independently by the bounded JSON decoder.
-    if (scope?.serialized) { continue; }
     let end = offsets.length;
     if (scope) {
+      if (!continuations.has(scope)) {
+        const continuation = quotedAuthorityContinuation(value, scope, continuationBudget);
+        if (continuation.limit) { return null; }
+        continuationBudget -= continuation.scanned;
+        continuations.set(scope, continuation.end);
+      }
+      const continuation = continuations.get(scope);
+      // Only standalone serialized strings can be checked independently by the JSON decoder.
+      if (scope.serialized && continuation === null) { continue; }
+      const boundary = continuation ?? scope.end - 1;
       let lower = scheme.index;
       let upper = end;
       while (lower < upper) {
         const middle = Math.floor((lower + upper) / 2);
-        if (offsets[middle] < scope.end - 1) { lower = middle + 1; }
+        if (offsets[middle] < boundary) { lower = middle + 1; }
         else { upper = middle; }
       }
       end = lower;
