@@ -1896,6 +1896,15 @@ and dependency restores are prepared there; source edits and other owners are
 preserved. Checkout-specific grants, credentials and successful gate evidence
 do not transfer. The browser and MCP follow that assignment. Gated jobs cannot
 switch checkouts through a validation request.
+Repository settings can opt in to `worktreeSetup.mode: "isolated"` with an
+explicit `baseBranch` and `remote` (default `origin`). Each new unpinned
+editing job fetches that base into a job-owned ref at execution time before
+recording its receipt. Fetch failure blocks assignment; source HEAD, edits,
+remote-tracking refs and FETCH_HEAD remain unchanged. Recovery reuses the
+receipt without fetching, and explicit commit pins take precedence. Existing
+profiles without this opt-in retain local-HEAD behavior. Fresh checkouts do
+not delete old job worktrees or repository files; existing owned-artifact
+cleanup remains separate from source preservation.
 Independent isolated jobs execute concurrently. A separate Git-common-directory
 reservation serializes local-stack/live gates, owned application startup and
 authentication. Waiting is cancellable and resumes automatically after verified

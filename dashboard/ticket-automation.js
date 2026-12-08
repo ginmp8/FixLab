@@ -16,7 +16,7 @@ import { setupPath } from "./repository-setup.js";
 import { analysisEvidenceContext, configuredAnalysisEvidence, configuredProductionEvidence, productionEvidenceContext, productionEvidenceFor } from "./analysis-evidence.js";
 import { SECURITY_EVIDENCE_GUIDANCE } from "./security-evidence.js";
 import { issuePlanConfiguration, issuePlanContext, normalizeTraceEvidence, SOURCE_GUIDED_ANALYSIS } from "./issue-plans.js";
-import { prepareJobWorktree } from "./job-worktree.js";
+import { isolatedJobBase, prepareJobWorktree } from "./job-worktree.js";
 import { renderTraceImage } from "./trace-image.js";
 
 const hash = value => createHash("sha256").update(value).digest("hex");
@@ -45,12 +45,13 @@ export function prepareTicketSnapshot({
     }
     return result.stdout.trim();
   };
-  git(["check-ref-format", `refs/heads/${plan.targetBranch}`]);
+  const baseline = isolatedJobBase(plan.profile) ?? { remote: "origin", baseBranch: plan.targetBranch };
+  git(["check-ref-format", `refs/heads/${baseline.baseBranch}`]);
   let commit = snapshot.commit;
   if (commit === undefined) {
     const ref = `refs/fixlab/ticket-baselines/${snapshot.jobId}`;
-    git(["fetch", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head",
-      "origin", `+refs/heads/${plan.targetBranch}:${ref}`]);
+    git(["fetch", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", "--refmap=",
+      baseline.remote, `+refs/heads/${baseline.baseBranch}:${ref}`]);
     commit = git(["rev-parse", "--verify", "--end-of-options", `${ref}^{commit}`]);
     if (!commitPattern.test(commit)) { throw new Error("The fetched target did not resolve to an exact commit."); }
     onBaseline(commit);

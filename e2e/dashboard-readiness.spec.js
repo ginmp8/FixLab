@@ -3729,7 +3729,8 @@ test("local repository chat onboarding and settings require a reviewed apply and
     await page.locator("#add-local-repository").click();
     await page.locator("#repository-onboarding-answer").fill(directory);
     await page.locator("#repository-onboarding-form button[type=submit]").click();
-    for (const field of REPOSITORY_SETTING_FIELDS.filter((entry) => !entry.when)) {
+    for (const field of REPOSITORY_SETTING_FIELDS.filter((entry) =>
+      !entry.when || entry.when === "freshJobCheckout")) {
       await expect(page.locator("#repository-onboarding-label")).toHaveText(field.label);
       if (field.key === "name" || field.key === "branchUserId") {
         await page.locator("#repository-onboarding-answer").fill(field.key === "name" ? "Configured in chat" : "synthetic-user");
@@ -3753,6 +3754,9 @@ test("local repository chat onboarding and settings require a reviewed apply and
     await page.locator("[data-open=settings-group]").click();
     await page.locator("#repository-settings-load").click();
     await page.locator("#repository-settings-fields input[name=name]").fill("Updated repository settings");
+    await expect(page.locator("#repository-settings-fields input[name=freshJobCheckout]")).toBeChecked();
+    await page.locator("#repository-settings-fields input[name=syncRemote]").fill("upstream");
+    await page.locator("#repository-settings-fields input[name=syncBaseBranch]").fill("release/next");
     let releasePreview;
     const previewReady = new Promise((resolve) => { releasePreview = resolve; });
     await page.route("**/api/repository/configuration", async (route) => {
@@ -3771,10 +3775,16 @@ test("local repository chat onboarding and settings require a reviewed apply and
     await expect(page.locator("#repository-settings-review")).toBeVisible();
     await expect(page.locator("#repository-settings-fields input[name=name]")).toBeEnabled();
     expect(JSON.parse(readFileSync(profilePath, "utf8")).name).toBe("Configured in chat");
+    expect(JSON.parse(readFileSync(profilePath, "utf8")).worktreeSetup.baseBranch).toBe("main");
     page.once("dialog", (dialog) => dialog.accept());
     await page.locator("#repository-settings-apply").click();
     await expect(page.locator("#repository-settings-message")).toContainText("Repository settings saved");
     expect(JSON.parse(readFileSync(profilePath, "utf8")).name).toBe("Updated repository settings");
+    const updated = JSON.parse(readFileSync(profilePath, "utf8"));
+    expect(updated.worktreeSetup).toMatchObject({
+      mode: "isolated", remote: "upstream", baseBranch: "release/next"
+    });
+    expect(updated.pullRequests.defaultTargetBranch).toBe("main");
     expect(launches).toBe(0);
     expect(startedJobs).toEqual([]);
   } finally {

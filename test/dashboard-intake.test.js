@@ -210,6 +210,42 @@ test("new watcher tickets fetch newer target commits without changing an active 
   } finally { f.cleanup(); }
 });
 
+test("watcher snapshots honor the isolated sync base independently of the PR target and retain saved pins", () => {
+  const f = snapshotFixture();
+  try {
+    f.git(f.repository, "branch", "release/next", f.target);
+    f.git(f.repository, "remote", "add", "upstream", f.repository);
+    f.profile.worktreeSetup = { ...f.profile.worktreeSetup,
+      mode: "isolated", remote: "upstream", baseBranch: "release/next" };
+    f.plan.profile = f.profile;
+    writeFileSync(join(f.repository, ".github", "fixlab", "repository-profile.json"),
+      JSON.stringify(f.profile));
+    const snapshot = { jobId: randomUUID() };
+    let fetched;
+    let pinned;
+    const workspace = prepareTicketSnapshot({ repository: f.repository, plan: f.plan, snapshot,
+      onBaseline: commit => { pinned = commit; },
+      runGit: (command, args, options) => {
+        if (args[0] === "fetch") { fetched = args; }
+        return spawnSync(command, args, options);
+      } });
+    assert.equal(f.plan.targetBranch, "develop");
+    assert.ok(fetched.includes("upstream"));
+    assert.ok(fetched.includes(`+refs/heads/release/next:refs/fixlab/ticket-baselines/${snapshot.jobId}`));
+    assert.equal(workspace.baseCommit, f.target);
+    assert.equal(pinned, f.target);
+    f.git(f.repository, "update-ref", "refs/heads/release/next", f.startup);
+    const recovered = prepareTicketSnapshot({ repository: f.repository, plan: f.plan,
+      snapshot: { ...snapshot, commit: pinned },
+      runGit: (command, args, options) => {
+        assert.notEqual(args[0], "fetch", "Saved watcher investigations must not refetch.");
+        return spawnSync(command, args, options);
+      } });
+    assert.deepEqual(recovered, workspace);
+    assert.equal(f.git(f.repository, "for-each-ref", "--format=%(refname)", "refs/remotes/upstream"), "");
+  } finally { f.cleanup(); }
+});
+
 test("a failed ticket fetch never falls back to an old ref and remains retryable before execution", async () => {
   const f = snapshotFixture();
   let executions = 0;

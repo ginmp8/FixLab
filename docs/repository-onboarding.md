@@ -760,6 +760,38 @@ Different isolated jobs can implement concurrently; shared local testing
 queues and resumes automatically. Browser identity, runtime grants and prior
 passing validation do not transfer. Manual preparation remains available:
 
+In **Repository settings**, enable **Start every new code-fix job in a fresh
+isolated checkout from the remote base** and review the Git remote and sync
+base branch. The base can differ from the pull-request target:
+
+```json
+{
+  "worktreeSetup": {
+    "mode": "isolated",
+    "remote": "origin",
+    "baseBranch": "develop"
+  }
+}
+```
+
+Each new unpinned code-fix job fetches that branch when execution starts,
+including queued jobs. A failed fetch blocks preparation instead of using a
+stale local branch. Saved jobs retain their original checkout and edits;
+explicitly pinned investigations keep their selected commit. Validation-only
+and hosted browser-only jobs do not fetch or switch source branches.
+New watcher investigations also use the configured remote and sync base;
+their pull-request target remains separate, and saved snapshot pins are retained.
+The source checkout's staged, unstaged, untracked and ignored files are
+preserved, not copied into the job. Declared non-sensitive setup files still
+transfer as described below. Existing profiles are not opted in automatically;
+isolated profiles without `baseBranch` retain their local-`HEAD` behavior.
+
+A fresh checkout avoids carrying old job files into the next job without
+deleting them. FixLab retains job worktrees and branches for recovery and
+review. Existing job dismissal/history cleanup removes only owned temporary
+artifacts, never source files or another job's checkout. It is not a
+`git clean`, reset, or automatic stash operation.
+
 A Git worktree does not inherit ignored profiles, untracked browser
 configuration, restored dependencies, or authenticated browser state. Declare
 only the non-sensitive configuration files needed by another checkout:

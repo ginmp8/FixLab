@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { spawnSync } from "node:child_process";
 import { closeSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, relative } from "node:path";
 import { createExecutorLease } from "./executor-lease.js";
@@ -53,6 +54,9 @@ export const REPOSITORY_SETTING_FIELDS = [
   { key: "authenticationPaths", label: "Which relative authentication status paths should be checked? Separate them with commas; do not paste file contents.", type: "text", when: "authenticationRequired", unless: "apiAuthenticationEnabled" },
   { key: "environments", label: "Which non-production environments are allowed? Separate them with commas.", type: "text" },
   { key: "targetBranch", label: "Which branch should pull requests target?", type: "text" },
+  { key: "freshJobCheckout", label: "Start every new code-fix job in a fresh isolated checkout from the remote base? Preserve existing files; resumed jobs keep their checkout.", type: "boolean" },
+  { key: "syncRemote", label: "Which Git remote should new jobs fetch from?", type: "text", when: "freshJobCheckout" },
+  { key: "syncBaseBranch", label: "Which base branch should be fetched for every new code-fix job? This can differ from the PR target.", type: "text", when: "freshJobCheckout" },
   { key: "branchUserId", label: "What developer alias should own new branches?", type: "text" },
   { key: "branchPrefix", label: "Which branch prefix template should be used? Use {userId} for the alias.", type: "text" },
   { key: "idleTimeoutMinutes", label: "How many idle minutes may an executor wait? Choose 1 to 120.", type: "number", max: 120 }
@@ -145,6 +149,10 @@ export function inspectRepositorySettings(repository) {
     environments: (Array.isArray(p.environments) ? p.environments :
       p.environments && typeof p.environments === "object" ? Object.keys(p.environments) : ["local", "dev", "sit"]).join(", "),
     targetBranch: p.pullRequests?.defaultTargetBranch ?? "main",
+    freshJobCheckout: !info.exists ||
+      (p.worktreeSetup?.mode === "isolated" && p.worktreeSetup.baseBranch !== undefined),
+    syncRemote: p.worktreeSetup?.remote ?? "origin",
+    syncBaseBranch: p.worktreeSetup?.baseBranch ?? p.pullRequests?.defaultTargetBranch ?? "main",
     branchUserId: p.pullRequests?.branchNaming?.userId ?? "",
     branchPrefix: p.pullRequests?.branchNaming?.prefixTemplate ?? "users/{userId}",
     idleTimeoutMinutes: p.validation?.agentIdleTimeoutMinutes ?? 20
@@ -212,6 +220,15 @@ function configuredProfile(root, original, values) {
   if (!/^[a-z0-9][a-z0-9._/-]{0,199}$/i.test(prefix) || prefix.includes("..")) {
     throw new Error("Use a safe branch prefix, with only the optional {userId} placeholder.");
   }
+  if (values.freshJobCheckout) {
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(values.syncRemote) ||
+        values.syncBaseBranch.startsWith("-") ||
+        spawnSync("git", ["check-ref-format", `refs/heads/${values.syncBaseBranch}`], {
+          cwd: root, windowsHide: true, timeout: 10000
+        }).status !== 0) {
+      throw new Error("Use a safe Git remote name and valid sync base branch.");
+    }
+  }
   if (original.browserAutomation?.dataSafety?.productionAllowed === true) {
     throw new Error("This editor cannot change a profile permitting production operations. Review its safety policy separately.");
   }
@@ -258,6 +275,13 @@ function configuredProfile(root, original, values) {
       branchNaming: { ...original.pullRequests?.branchNaming,
         userId: values.branchUserId, prefixTemplate: values.branchPrefix } }
   };
+  if (values.freshJobCheckout) {
+    profile.worktreeSetup = { ...original.worktreeSetup, mode: "isolated",
+      remote: values.syncRemote, baseBranch: values.syncBaseBranch };
+  } else if (original.worktreeSetup?.mode === "isolated") {
+    profile.worktreeSetup = { ...original.worktreeSetup };
+    delete profile.worktreeSetup.baseBranch;
+  }
   if (values.devApiEnabled) {
     profile.browserAutomation.dataSafety.devWrite = {
       ...original.browserAutomation?.dataSafety?.devWrite,

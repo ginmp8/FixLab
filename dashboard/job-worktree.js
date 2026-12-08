@@ -61,6 +61,30 @@ export function needsJobWorktree(repository, profile, mode) {
   return branch.status === 1;
 }
 
+export function isolatedJobBase(profile) {
+  const setup = profile.worktreeSetup;
+  if (setup?.mode !== "isolated" || setup.baseBranch === undefined) { return null; }
+  const remote = setup.remote ?? "origin";
+  if (typeof remote !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(remote)) {
+    throw new Error("worktreeSetup.remote must be a Git remote name.");
+  }
+  if (typeof setup.baseBranch !== "string" || !setup.baseBranch || setup.baseBranch.startsWith("-")) {
+    throw new Error("worktreeSetup.baseBranch must be a valid Git branch name.");
+  }
+  return { remote, baseBranch: setup.baseBranch };
+}
+
+function freshJobBase(repository, profile, jobId) {
+  const configuration = isolatedJobBase(profile);
+  if (!configuration) { return "HEAD"; }
+  const { remote, baseBranch } = configuration;
+  git(repository, ["check-ref-format", `refs/heads/${baseBranch}`]);
+  const ref = `refs/fixlab/job-baselines/${jobId}`;
+  git(repository, ["fetch", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", "--refmap=",
+    remote, `+refs/heads/${baseBranch}:${ref}`]);
+  return ref;
+}
+
 export function prepareJobWorktree({ repository, jobId, branchPrefix = "fixlab", baseCommit }) {
   if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(jobId)) {
     throw new Error("Automatic checkouts require a valid job ID.");
@@ -98,7 +122,8 @@ export function prepareJobWorktree({ repository, jobId, branchPrefix = "fixlab",
       throw new Error("The proposed checkout already exists without this job's ownership receipt; it will not be borrowed or overwritten.");
     }
     receipt = { jobId, source, repository: target, branch, profileRevision,
-      baseCommit: git(source, ["rev-parse", "--verify", "--end-of-options", `${baseCommit ?? "HEAD"}^{commit}`]) };
+      baseCommit: git(source, ["rev-parse", "--verify", "--end-of-options",
+        `${baseCommit ?? freshJobBase(source, executionProfile(sourceProfile), jobId)}^{commit}`]) };
     if (baseCommit !== undefined && receipt.baseCommit !== baseCommit) {
       throw new Error("Automatic checkout baseCommit must identify a commit, not another Git object.");
     }

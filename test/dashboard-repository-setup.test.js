@@ -89,6 +89,88 @@ test("detached editing jobs automatically receive a reusable owned checkout with
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });
 
+test("fresh isolated jobs fetch their configured base, preserve files, and never refresh saved or pinned jobs", () => {
+  const f = fixture();
+  try {
+    const publisher = join(f.root, "publisher");
+    const cloned = spawnSync("git", ["clone", "--quiet", "--no-hardlinks", f.source, publisher], {
+      encoding: "utf8", windowsHide: true
+    });
+    assert.equal(cloned.status, 0, cloned.stderr);
+    const publish = (...args) => {
+      const result = spawnSync("git", ["-C", publisher, ...args], { encoding: "utf8", windowsHide: true });
+      assert.equal(result.status, 0, result.stderr);
+      return result.stdout.trim();
+    };
+    publish("switch", "--quiet", "-c", "release/next");
+    const advance = value => {
+      writeFileSync(join(publisher, "tracked.txt"), value);
+      publish("add", "tracked.txt");
+      publish("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
+        "commit", "--quiet", "-m", value);
+      return publish("rev-parse", "HEAD");
+    };
+    f.git("remote", "add", "upstream", publisher);
+    f.profile.worktreeSetup = { ...f.profile.worktreeSetup, mode: "isolated",
+      remote: "upstream", baseBranch: "release/next" };
+    writeFileSync(join(f.source, SETUP_PROFILE_PATH), JSON.stringify(f.profile));
+    const sourceHead = f.git("rev-parse", "HEAD");
+    writeFileSync(join(f.source, "tracked.txt"), "preserve staged changes");
+    f.git("add", "tracked.txt");
+    writeFileSync(join(f.source, "tracked.txt"), "preserve unstaged changes");
+    writeFileSync(join(f.source, "notes.txt"), "preserve untracked files");
+    writeFileSync(join(f.source, ".git", "info", "exclude"), "private.tmp\n");
+    writeFileSync(join(f.source, "private.tmp"), "preserve ignored files");
+    const sourceStatus = f.git("status", "--porcelain");
+    const firstCommit = advance("first remote base");
+    const first = prepareJobWorktree({ repository: f.source, jobId: randomUUID() });
+    assert.equal(first.baseCommit, firstCommit);
+    assert.equal(readFileSync(join(first.repository, "tracked.txt"), "utf8"), "first remote base");
+    assert.equal(existsSync(join(first.repository, "notes.txt")), false);
+    assert.equal(existsSync(join(first.repository, "private.tmp")), false);
+    writeFileSync(join(first.repository, "tracked.txt"), "preserve previous job changes");
+    const secondCommit = advance("second remote base");
+    const second = prepareJobWorktree({ repository: f.source, jobId: randomUUID() });
+    assert.equal(second.baseCommit, secondCommit);
+    assert.equal(readFileSync(join(second.repository, "tracked.txt"), "utf8"), "second remote base");
+    f.git("remote", "set-url", "upstream", join(f.root, "missing-remote"));
+    assert.deepEqual(prepareJobWorktree({ repository: f.source, jobId: first.jobId }), first);
+    assert.equal(readFileSync(join(first.repository, "tracked.txt"), "utf8"), "preserve previous job changes");
+    const failedJob = randomUUID();
+    assert.throws(() => prepareJobWorktree({ repository: f.source, jobId: failedJob }),
+      /preparation failed.*Existing work was not reset or removed/su);
+    assert.equal(existsSync(join(f.source, ".git", "fixlab", "job-worktrees", `${failedJob}.json`)), false);
+    const pinned = prepareJobWorktree({ repository: f.source, jobId: randomUUID(), baseCommit: sourceHead });
+    assert.equal(pinned.baseCommit, sourceHead);
+    assert.equal(f.git("rev-parse", "HEAD"), sourceHead);
+    assert.equal(f.git("status", "--porcelain"), sourceStatus);
+    assert.equal(f.git("show", ":tracked.txt"), "preserve staged changes");
+    assert.equal(readFileSync(join(f.source, "tracked.txt"), "utf8"), "preserve unstaged changes");
+    assert.equal(readFileSync(join(f.source, "notes.txt"), "utf8"), "preserve untracked files");
+    assert.equal(readFileSync(join(f.source, "private.tmp"), "utf8"), "preserve ignored files");
+    assert.equal(f.git("for-each-ref", "--format=%(refname)", "refs/remotes/upstream"), "");
+    assert.equal(existsSync(join(f.source, ".git", "FETCH_HEAD")), false);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test("isolated base configuration rejects invalid branches and remote arguments before creating receipts", () => {
+  const f = fixture();
+  try {
+    for (const invalid of [
+      { remote: "--upload-pack=invalid", baseBranch: "main" },
+      { remote: "origin", baseBranch: "-invalid" },
+      { remote: "origin", baseBranch: "main.lock" },
+      { remote: "origin", baseBranch: "../outside" }
+    ]) {
+      f.profile.worktreeSetup = { ...f.profile.worktreeSetup, mode: "isolated", ...invalid };
+      writeFileSync(join(f.source, SETUP_PROFILE_PATH), JSON.stringify(f.profile));
+      const jobId = randomUUID();
+      assert.throws(() => prepareJobWorktree({ repository: f.source, jobId }));
+      assert.equal(existsSync(join(f.source, ".git", "fixlab", "job-worktrees", `${jobId}.json`)), false);
+    }
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
 test("owned checkout recovery retains verified configuration when only watcher diagnostics change", () => {
   const f = fixture();
   try {

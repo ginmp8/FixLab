@@ -96,6 +96,52 @@ test("repository settings preserve undisplayed configuration and never expose en
   }
 });
 
+test("fresh-checkout settings separate the sync base from the PR target without fetching or cleaning files", () => {
+  const repository = fixture();
+  try {
+    writeFileSync(join(repository, "notes.txt"), "preserve existing files");
+    const reviewed = plan(repository, { targetBranch: "main",
+      freshJobCheckout: true, syncRemote: "upstream", syncBaseBranch: "release/next" });
+    assert.deepEqual(reviewed.profile.worktreeSetup, {
+      mode: "isolated", remote: "upstream", baseBranch: "release/next"
+    });
+    assert.equal(reviewed.profile.pullRequests.defaultTargetBranch, "main");
+    assert.equal(existsSync(join(repository, SETUP_PROFILE_PATH)), false);
+    applyRepositorySettings(reviewed, "synthetic-settings-owner");
+    const inspected = inspectRepositorySettings(repository);
+    assert.equal(inspected.values.freshJobCheckout, true);
+    assert.equal(inspected.values.syncRemote, "upstream");
+    assert.equal(inspected.values.syncBaseBranch, "release/next");
+    assert.equal(readFileSync(join(repository, "notes.txt"), "utf8"), "preserve existing files");
+    assert.equal(existsSync(join(repository, ".git", "FETCH_HEAD")), false);
+    const disabled = plan(repository, { freshJobCheckout: false }, false);
+    assert.equal(disabled.profile.worktreeSetup.mode, "isolated");
+    assert.equal(disabled.profile.worktreeSetup.baseBranch, undefined);
+  } finally { rmSync(repository, { recursive: true, force: true }); }
+});
+
+test("existing shared and legacy profiles are not silently opted in to fresh isolated checkouts", () => {
+  const repository = fixture();
+  try {
+    mkdirSync(join(repository, ".github", "fixlab"), { recursive: true });
+    const path = join(repository, SETUP_PROFILE_PATH);
+    for (const setup of [undefined, { mode: "isolated", files: [] },
+      { mode: "shared", remote: "upstream", baseBranch: "develop", autoStash: true, files: [] }]) {
+      writeFileSync(path, JSON.stringify({ worktreeSetup: setup }));
+      assert.equal(inspectRepositorySettings(repository).values.freshJobCheckout, false);
+      const preview = plan(repository, {}, false);
+      assert.deepEqual(preview.profile.worktreeSetup, setup);
+    }
+    for (const invalid of [
+      { syncRemote: "--upload-pack=invalid" }, { syncRemote: "https://example.test/repo" },
+      { syncBaseBranch: "main.lock" }, { syncBaseBranch: "-invalid" }, { syncBaseBranch: "../outside" }
+    ]) {
+      assert.throws(() => plan(repository, { freshJobCheckout: true, ...invalid }, false),
+        /safe Git remote name and valid sync base branch/u);
+    }
+  } finally { rmSync(repository, { recursive: true, force: true }); }
+});
+
 test("DEV API setup enables persistent real UI access without job permissions or read-only defaults", () => {
   const repository = fixture();
   try {
