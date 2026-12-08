@@ -4453,13 +4453,10 @@ export function createDashboardServer({
       return;
     }
     validateCopilotModel(job.model, runtime);
-    const authentication = runtime === "copilot" ? playwrightAuthenticationConfig(resolvedRepository, { job }) : null;
     if (hostedTarget) {
       prompt += `\nHosted browser-only target: ${hostedTarget.url} (${hostedTarget.id}, ${hostedTarget.environment}). Use only this deployed application and its approved hosted authentication. Do not start local applications or fall back to localhost. Keep all operations read-only; this deployment cannot prove unpublished code. Run repository helpers with FIXLAB_BROWSER_TARGET=${hostedTarget.id} and FIXLAB_TARGET_ENVIRONMENT=${hostedTarget.environment}.`;
     }
-    const protectedPaths = authentication?.statusPaths.map((path) =>
-      resolveContainedPath(authentication.workingDirectory, path, "browserAutomation.authentication.statusPaths entry")
-    ) ?? [];
+    const protectedPaths = browserAuthenticationProtectedPaths(currentProfile, resolvedRepository);
     if (job.mode === "playwright-only" && !job.manualLocalhostTest &&
         loadRepositoryProfile(resolvedRepository).browserAutomation?.mode !== "api") {
       let blocker;

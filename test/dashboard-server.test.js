@@ -60,6 +60,7 @@ import { compactControlResult, conversationOperations } from "../dashboard/conve
 import { runJobPreflight } from "../dashboard/preflight.js";
 import { configuredBrowserTargets, selectedBrowserTarget } from "../dashboard/browser-targets.js";
 import { auditToolEvent } from "../dashboard/execution-audit.js";
+import { createRuntimePermissionPolicy } from "../dashboard/runtime-permission-policy.js";
 import { buildDiagnosticBundle, createDiagnosticCapture, diagnosticText } from "../dashboard/diagnostic-bundle.js";
 import { ticketAutomationPlan, watchTickets } from "../dashboard/ticket-automation.js";
 
@@ -4878,6 +4879,61 @@ test("browser-only jobs pass their scope into preflight and do not require an un
     rmSync(repository, { recursive: true, force: true });
   }
 });
+
+for (const browserTarget of ["", "hosted-dev"]) {
+test(`session startup protects every browser target before native reads and audit capture (${browserTarget || "local"})`, async () => {
+  const repository = createGitRepository();
+  const profile = validProfile();
+  const stateFiles = ["local-session.js", "hosted-session.js"];
+  profile.browserAutomation.authentication.statusPaths = [stateFiles[0]];
+  profile.browserAutomation.targets = {
+    "hosted-dev": { environment: "dev", url: "https://portal.dev.example.test/",
+      statusPaths: [stateFiles[1]] }
+  };
+  profile.browserAutomation.testSynthesis.defaultDataSource = "non-production-read-only";
+  profile.browserAutomation.testSynthesis.mutationMode = "none";
+  writeFileSync(join(repository, ".github", "fixlab", "repository-profile.json"), JSON.stringify(profile));
+  for (const file of stateFiles) {
+    writeFileSync(join(repository, file), "export const syntheticState = true;\n");
+  }
+  writeFileSync(join(repository, "ordinary.js"), "export const ordinary = true;\n");
+  let launches = 0;
+  const { dashboard, url } = await startDashboard(repository, input => {
+    launches++;
+    const policy = createRuntimePermissionPolicy(repository, input.protectedPaths, input.fileAccess);
+    assert.equal(policy.allows({ kind: "read", path: join(repository, "ordinary.js") }, { canApprove: true }), true);
+    for (const [index, file] of stateFiles.entries()) {
+      assert.equal(policy.allows({ kind: "read", path: join(repository, file) }, { canApprove: true }), false,
+        "Routine source consent must not allow any target's browser state.");
+      input.onAudit(auditToolEvent({ type: "tool.execution_start", data: {
+        toolCallId: `state-${index}`, toolName: "view", arguments: { path: join(repository, file) }
+      } }, repository, input.protectedPaths));
+    }
+    return { completion: new Promise(() => {}) };
+  }, undefined, { runtime: "copilot" });
+  try {
+    const created = await jsonRequest(url, "/api/jobs", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ request: "Inspect ordinary source without reading browser state.",
+        mode: browserTarget ? "playwright-only" : "validate-only", browserTarget,
+        targetEnvironment: "dev", routineFileAccess: true })
+    });
+    assert.equal(created.response.status, 202, created.body.error);
+    assert.equal(created.body.job.status, "running", created.body.job.error);
+    assert.equal(launches, 1);
+    const snapshot = readFileSync(join(dirname(createCacheContext(repository).cachePath), "dashboard-jobs.json"), "utf8");
+    assert.doesNotMatch(snapshot, /(?:local|hosted)-session\.js/);
+    const state = (await jsonRequest(url, "/api/status")).body;
+    const audit = await jsonRequest(url, `/api/job/audit?jobId=${state.job.id}&instanceId=${state.instanceId}`);
+    assert.equal(audit.response.status, 200, audit.body.error);
+    assert.equal(audit.body.events.length, stateFiles.length);
+    assert.ok(audit.body.events.every(event => event.paths.length === 0));
+  } finally {
+    await dashboard.close();
+    rmSync(repository, { recursive: true, force: true });
+  }
+});
+}
 
 test("job audit trail is read-only, identity-bound and retained across dashboard restart without replay", async () => {
   const repository = createGitRepository();

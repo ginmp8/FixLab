@@ -951,7 +951,10 @@ frame, not assistant text or `FIXLAB_ACTIVITY` summaries. The dashboard retains
 only bounded metadata: opaque call correlation IDs, recording timestamps, tool
 names, permitted source-path hints, safe argument-free commands, completion
 status and SDK committed-edit paths. It excludes arguments, returned content,
-diffs, browser state, protected paths and symlink escapes. Completed events can
+diffs, browser state, protected paths and symlink escapes. Session startup uses
+the complete canonical local/hosted authentication-path set for native permission
+enforcement, audit validation and diagnostic capture, including inactive targets;
+protection does not wait until history export. Completed events can
 show committed edits even on partial failures. Audit metadata is persisted in
 job snapshots and exposed through a read-only job/instance-bound endpoint.
 Truncation and unavailable coverage are explicit. Stored event schemas remain
