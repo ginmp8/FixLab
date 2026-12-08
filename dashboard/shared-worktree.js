@@ -145,6 +145,9 @@ export function sharedWorktreeConfig(profile, repository) {
   if (profile.worktreeSetup.autoStash !== undefined && typeof profile.worktreeSetup.autoStash !== "boolean") {
     throw new Error("worktreeSetup.autoStash must be a boolean");
   }
+  if (profile.worktreeSetup.refreshAllJobs !== undefined && typeof profile.worktreeSetup.refreshAllJobs !== "boolean") {
+    throw new Error("worktreeSetup.refreshAllJobs must be a boolean");
+  }
   if (profile.worktreeSetup.bindExpectedCommit !== undefined &&
       typeof profile.worktreeSetup.bindExpectedCommit !== "boolean") {
     throw new Error("worktreeSetup.bindExpectedCommit must be a boolean");
@@ -155,7 +158,8 @@ export function sharedWorktreeConfig(profile, repository) {
     }
     requireIgnoredCommitProfile(root);
   }
-  return { remote, baseBranch, prefix, autoStash: profile.worktreeSetup.autoStash === true };
+  return { remote, baseBranch, prefix, autoStash: profile.worktreeSetup.autoStash === true,
+    refreshAllJobs: profile.worktreeSetup.refreshAllJobs === true };
 }
 
 export function reviewSharedWorktree(repository, profile, { autoStash = false } = {}) {

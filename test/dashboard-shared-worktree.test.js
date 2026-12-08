@@ -227,7 +227,8 @@ test("shared configuration is explicit and invalid or legacy ownership fails clo
     assert.equal(sharedWorktreeConfig(defaults, f.repository).baseBranch, "develop");
     for (const worktreeSetup of [
       { mode: "unknown" }, { mode: "shared", remote: "--upload-pack=evil" },
-      { mode: "shared", baseBranch: "develop^{commit}" }, { mode: "shared", baseBranch: "../develop" }
+      { mode: "shared", baseBranch: "develop^{commit}" }, { mode: "shared", baseBranch: "../develop" },
+      { mode: "shared", refreshAllJobs: "true" }
     ]) {
       assert.throws(() => sharedWorktreeConfig({ ...f.profile, worktreeSetup }, f.repository));
     }

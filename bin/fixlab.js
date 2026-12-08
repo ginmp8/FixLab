@@ -1772,6 +1772,7 @@ async function onboard({
     const plan = planSharedSetup(repository);
     console.log(`Reuse existing setup in this checkout; new jobs use branches from ${plan.configuration.remote}/${plan.configuration.baseBranch}.`);
     console.log(`Branch prefix: ${plan.configuration.prefix}; automatic source stashing: ${plan.configuration.autoStash ? "enabled by existing profile" : "off"}.`);
+    console.log(`Branch preparation: ${plan.configuration.refreshAllJobs ? "all new job modes, including validation-only and Playwright-only" : "new fix-and-validate jobs only; validation keeps the selected branch"}.`);
     console.log("Preserve dependencies, authentication helpers and private browser state in place. Do not copy credentials or start a job.");
     if (plan.profile.worktreeSetup.bindExpectedCommit) {console.log("Bind the ignored local profile to the selected job branch commit; fresh job proof remains required.");}
     if (!approved) {

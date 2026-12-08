@@ -637,8 +637,18 @@ test("onboard reuse setup plans without changes and rejects separate worktree pr
     const plan = run(["onboard", repository, "--reuse-setup"], repository);
     assert.equal(plan.status, 0, plan.stderr);
     assert.match(plan.stdout, /Reuse existing setup in this checkout/);
+    assert.match(plan.stdout, /validation keeps the selected branch/);
     assert.match(plan.stdout, /No files or commands changed/);
     assert.equal(readFileSync(profilePath, "utf8"), original);
+    const profile = JSON.parse(original);
+    profile.worktreeSetup = { ...profile.worktreeSetup, autoStash: true, refreshAllJobs: true };
+    const allJobsProfile = JSON.stringify(profile);
+    writeFileSync(profilePath, allJobsProfile);
+    const allJobs = run(["onboard", repository, "--reuse-setup"], repository);
+    assert.equal(allJobs.status, 0, allJobs.stderr);
+    assert.match(allJobs.stdout, /all new job modes, including validation-only and Playwright-only/);
+    assert.match(allJobs.stdout, /automatic source stashing: enabled by existing profile/);
+    assert.equal(readFileSync(profilePath, "utf8"), allJobsProfile);
     const conflict = run(["onboard", repository, "--reuse-setup", "--from", repository], repository);
     assert.equal(conflict.status, 1);
     assert.match(conflict.stderr, /not both/);

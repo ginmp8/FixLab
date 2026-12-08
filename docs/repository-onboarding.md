@@ -674,9 +674,9 @@ Opt in to shared mode in a dedicated runner checkout's repository profile:
 ```
 
 Start `fixlab dashboard` against this checkout, or connect with `fixlab chat`.
-Shared fix-and-validate jobs use that same folder, dependencies and local
-browser profile; they do not create a folder per bug. Each new job refreshes
-the configured remote base and creates a separate `users/<alias>/fixlab-<job-id>`
+Shared jobs use that same folder, dependencies and local
+browser profile; they do not create a folder per bug. By default, each new
+fix-and-validate job refreshes the configured remote base and creates a separate `users/<alias>/fixlab-<job-id>`
 branch from its fetched commit, not from the previous fix branch. Omit
 `baseBranch` to use `pullRequests.defaultTargetBranch`; the default remote is
 `origin`. No network fetch is performed merely by installing or inspecting
@@ -697,11 +697,32 @@ authentication processes before selecting a different branch. By default, preser
 dirty files separately before starting another job. Set
 `worktreeSetup.autoStash: true` to automatically preserve eligible tracked
 (including staged) and untracked source changes in a verified stash before each
-new shared editing job acquires its new branch. The previous branch and its
-commits remain intact. The job records the stable stash commit, including if
+new shared job requiring branch preparation acquires its new branch. The previous
+branch and its commits remain intact. The job records the stable stash commit, including if
 later base refresh fails; restore it separately using `git stash apply --index <commit>`.
-It is never automatically applied to the new job. Resuming an existing job and
-validation-only jobs never auto-stash or acquire a new branch.
+It is never automatically applied to the new job. Resuming an existing job
+never auto-stashes or refreshes its saved branch.
+
+To start **every new job** from the configured base, including `validate-only`
+and `playwright-only`, set both options in the shared profile:
+
+```json
+{
+  "worktreeSetup": {
+    "mode": "shared",
+    "autoStash": true,
+    "refreshAllJobs": true
+  }
+}
+```
+
+Keep the existing remote, base, setup files and branch-naming configuration.
+All three job modes then preserve eligible local changes, fetch the configured
+base and acquire their own fresh branch before the executor starts. This tests
+the latest configured base, **not an existing feature/PR branch**, for new
+validation jobs. Held jobs and retries with saved ownership still retain their
+original branch and base; restarting creates a new job. No old branch or stash
+is deleted, and ignored dependencies, browser state and evidence stay in place.
 
 Automatic preservation rejects sensitive, linked, non-source, unresolved,
 oversized or excessive changes before stashing anything. Ignored credentials,
@@ -722,7 +743,8 @@ state and dependencies in Git; never copy credentials between checkouts.
 Shared mode is opt-in; omitted mode or `"isolated"` preserves existing
 behavior. Direct interactive bug-fix and `fixlab run` execution are blocked in
 shared mode because they do not have the dashboard's branch-resume contract.
-Validation-only jobs do not switch branches or refresh the base.
+With `refreshAllJobs` omitted or `false`, validation-only and Playwright-only
+jobs keep the selected branch without stashing or refreshing the base.
 
 ### Preparing another worktree
 

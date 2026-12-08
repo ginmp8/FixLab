@@ -4596,7 +4596,8 @@ export function createDashboardServer({
       }
     };
     try {
-      if (job.mode === "fix-and-validate") {
+      if (job.mode === "fix-and-validate" || currentProfile.worktreeSetup?.refreshAllJobs === true ||
+          job.sharedWorkspace) {
         job.sharedWorkspace = prepareSharedWorktree({
           repository: resolvedRepository,
           profile: loadRepositoryProfile(resolvedRepository),
@@ -7084,7 +7085,7 @@ ${validation.gates.some(gate => gate.liveTestPhase) ? "- Staged DEV validation: 
         if (body.confirmed !== true || body.instanceId !== sessions.id ||
             typeof body.repository !== "string" || resolve(body.repository) !== resolvedRepository ||
             currentJob?.id !== source.id || !source.workspaceReview ||
-            source.mode !== "fix-and-validate" || activeHandle || source.executorStopping ||
+            activeHandle || source.executorStopping ||
             source.postValidation || source.permissionRequest || source.runtimeRequests?.length ||
             queuedJobs.length || frontendConnection.handle || frontendConnection.starting ||
             playwrightConnection.handle) {

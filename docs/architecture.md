@@ -1227,6 +1227,14 @@ An opt-in `worktreeSetup.mode: "shared"` profile lets sequential dashboard jobs
 reuse the selected checkout. Admission holds that same executor lease while
 checking cleanliness, refreshing the configured remote base and acquiring a
 job-specific branch. Its branch and base commit are persisted with the job.
+By default this preparation applies to `fix-and-validate`. The explicit shared
+profile option `worktreeSetup.refreshAllJobs: true` also prepares fresh
+`validate-only` and `playwright-only` jobs from the configured base, not an
+existing feature/PR branch. With `worktreeSetup.autoStash: true`, eligible
+tracked and untracked source changes are preserved in a verified, recorded
+stash before fetching; neither that stash nor old feature commits are applied
+to the new branch. Ignored dependencies, browser state and evidence remain.
+Onboarding's reuse plan reports which job modes will acquire fresh branches.
 Held/resumed jobs reacquire their saved branch without syncing it to the base;
 restarted jobs acquire a new branch. PRs can remain pending while another job
 uses the folder, but dirty files, in-progress Git operations and owned

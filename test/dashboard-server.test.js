@@ -1780,20 +1780,85 @@ test("connected Copilot recovery reuses reviewed work, preserves the same job an
   }
 });
 
-for (const mode of ["fix-and-validate", "validate-only"]) {
-  test(`automatic shared-job preservation respects ${mode} and records the stash before execution`, async () => {
+test("fresh shared validation recovery preserves reviewed files before fetching the configured base", async () => {
+  const source = createGitRepository();
+  const repository = mkdtempSync(join(tmpdir(), "fixlab-validation-recovery-"));
+  const profile = validProfile({ worktreeSetup: { mode: "shared", baseBranch: "develop", refreshAllJobs: true } });
+  writeFileSync(join(source, ".github", "fixlab", "repository-profile.json"), JSON.stringify(profile));
+  git(source, ["branch", "-m", "develop"]);
+  git(source, ["add", "."]);
+  git(source, ["commit", "--quiet", "-m", "Shared validation recovery"]);
+  git(source, ["clone", "--quiet", source, repository]);
+  const branch = `users/fixlab-test/fixlab-${randomUUID()}`;
+  git(repository, ["switch", "--quiet", "-c", branch]);
+  const previousCommit = git(repository, ["rev-parse", "HEAD"]);
+  writeFileSync(join(repository, "pending.ts"), "export const pending = true;\n");
+  let executions = 0;
+  const { dashboard, url } = await startDashboard(repository, () => {
+    executions++;
+    return { completion: new Promise(() => {}) };
+  });
+  const post = (path, body) => jsonRequest(url, path, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body)
+  });
+  try {
+    const blocked = await post("/api/jobs", { request: "Validate a fresh base.", mode: "validate-only" });
+    assert.equal(blocked.body.job.status, "blocked", blocked.body.job.error);
+    assert.equal(executions, 0);
+    const state = (await jsonRequest(url, "/api/conversation")).body;
+    assert.equal(state.question.kind, "workspace");
+    writeFileSync(join(source, "upstream.ts"), "export const upstream = true;\n");
+    git(source, ["add", "upstream.ts"]);
+    git(source, ["commit", "--quiet", "-m", "Advance reviewed base"]);
+    const fresh = await post("/api/jobs/restart", {
+      jobId: blocked.body.job.id, confirmed: true, instanceId: state.instanceId,
+      repository: realpathSync(repository), workspaceRecovery: state.workspaceReview
+    });
+    assert.equal(fresh.response.status, 202, fresh.body.error);
+    assert.notEqual(fresh.body.job.id, blocked.body.job.id);
+    assert.equal(fresh.body.job.mode, "validate-only");
+    assert.equal(fresh.body.job.sharedWorkspace.baseCommit, git(source, ["rev-parse", "HEAD"]));
+    assert.equal(git(repository, ["show", `${fresh.body.workspaceStash.stashRef}^3:pending.ts`]), "export const pending = true;");
+    assert.equal(existsSync(join(repository, "pending.ts")), false);
+    assert.equal(git(repository, ["rev-parse", branch]), previousCommit);
+    assert.equal(executions, 1);
+  } finally {
+    await dashboard.close();
+    rmSync(repository, { recursive: true, force: true });
+    rmSync(source, { recursive: true, force: true });
+  }
+});
+
+for (const refreshAllJobs of [false, true]) {
+for (const mode of ["fix-and-validate", "validate-only", "playwright-only"]) {
+  test(`automatic shared-job preservation respects ${mode} with refreshAllJobs=${refreshAllJobs}`, async () => {
     const source = createGitRepository();
     const repository = mkdtempSync(join(tmpdir(), "fixlab-auto-stash-server-"));
-    const profile = validProfile({ worktreeSetup: { mode: "shared", baseBranch: "develop", autoStash: true } });
+    const baseBranch = refreshAllJobs ? "main" : "develop";
+    const profile = validProfile({ worktreeSetup: {
+      mode: "shared", autoStash: true, refreshAllJobs,
+      ...(refreshAllJobs ? {} : { baseBranch })
+    } });
+    profile.pullRequests.defaultTargetBranch = baseBranch;
     writeFileSync(join(source, ".github", "fixlab", "repository-profile.json"), JSON.stringify(profile));
-    git(source, ["branch", "-m", "develop"]);
+    git(source, ["branch", "-m", baseBranch]);
     git(source, ["add", "."]);
     git(source, ["commit", "--quiet", "-m", "shared automatic preservation profile"]);
     git(source, ["clone", "--quiet", source, repository]);
+    writeFileSync(join(source, "upstream.ts"), "export const upstream = true;\n");
+    git(source, ["add", "upstream.ts"]);
+    git(source, ["commit", "--quiet", "-m", "advance configured base"]);
     writeFileSync(join(repository, "pending.ts"), "export const pending = true;\n");
     let executions = 0;
+    let observed;
     const current = await startDashboard(repository, () => {
       executions++;
+      observed = {
+        branch: git(repository, ["branch", "--show-current"]),
+        head: git(repository, ["rev-parse", "HEAD"]),
+        pending: existsSync(join(repository, "pending.ts")),
+        upstream: existsSync(join(repository, "upstream.ts"))
+      };
       let finish;
       return { completion: new Promise((resolve) => { finish = resolve; }),
         terminate() { finish({ code: null, signal: "SIGTERM" }); } };
@@ -1806,14 +1871,24 @@ for (const mode of ["fix-and-validate", "validate-only"]) {
       assert.equal(created.response.status, 202, created.body.error);
       assert.equal(executions, 1, created.body.job.error);
       const job = created.body.job;
-      if (mode === "fix-and-validate") {
+      if (mode === "fix-and-validate" || refreshAllJobs) {
+        assert.ok(job.sharedWorkspace, "Shared checkout must be acquired before execution.");
         assert.equal(job.sharedWorkspace.branch, `users/fixlab-test/fixlab-${job.id}`);
+        assert.equal(job.sharedWorkspace.baseBranch, baseBranch);
+        assert.equal(job.sharedWorkspace.baseCommit, git(source, ["rev-parse", "HEAD"]));
+        assert.deepEqual(observed, {
+          branch: job.sharedWorkspace.branch, head: job.sharedWorkspace.baseCommit,
+          pending: false, upstream: true
+        });
         assert.match(job.workspaceStash.stashRef, /^[a-f0-9]{40,64}$/u);
         assert.equal(git(repository, ["show", `${job.workspaceStash.stashRef}^3:pending.ts`]), "export const pending = true;");
         assert.equal(existsSync(join(repository, "pending.ts")), false);
       } else {
+        assert.equal(job.sharedWorkspace, null);
         assert.equal(job.workspaceStash, null);
-        assert.equal(git(repository, ["branch", "--show-current"]), "develop");
+        assert.equal(observed.branch, baseBranch);
+        assert.equal(observed.pending, true);
+        assert.equal(observed.upstream, false);
         assert.equal(git(repository, ["stash", "list"]), "");
         assert.equal(existsSync(join(repository, "pending.ts")), true);
       }
@@ -1823,6 +1898,7 @@ for (const mode of ["fix-and-validate", "validate-only"]) {
       rmSync(source, { recursive: true, force: true });
     }
   });
+}
 }
 
 test("connected control starts scoped browser jobs, manages the queue and stops only the owned execution", async () => {
@@ -2025,11 +2101,12 @@ test("operation summaries omit logs, browser state, credentials and binary artif
   });
 });
 
-test("shared dashboard jobs refresh develop, reuse one checkout and reacquire held branches after restart", async () => {
+for (const mode of ["fix-and-validate", "validate-only", "playwright-only"]) {
+test(`shared dashboard ${mode} jobs refresh develop and reacquire held branches after restart`, async () => {
   const source = createGitRepository();
   const repository = mkdtempSync(join(tmpdir(), "fixlab-shared-dashboard-"));
   const executions = [];
-  const profile = validProfile({ worktreeSetup: { mode: "shared", baseBranch: "develop" } });
+  const profile = validProfile({ worktreeSetup: { mode: "shared", baseBranch: "develop", refreshAllJobs: true } });
   writeFileSync(join(source, ".github", "fixlab", "repository-profile.json"), JSON.stringify(profile));
   git(source, ["branch", "-m", "develop"]);
   git(source, ["add", "."]);
@@ -2058,7 +2135,7 @@ test("shared dashboard jobs refresh develop, reuse one checkout and reacquire he
     execution.finish({ code: 0 });
   };
   try {
-    const first = await requestJson("/api/jobs", { request: "First shared fix.", mode: "fix-and-validate" });
+    const first = await requestJson("/api/jobs", { request: "First shared fix.", mode });
     assert.equal(first.response.status, 202);
     const firstId = first.body.job.id;
     const firstBranch = first.body.job.sharedWorkspace.branch;
@@ -2074,7 +2151,7 @@ test("shared dashboard jobs refresh develop, reuse one checkout and reacquire he
     writeFileSync(join(source, "upstream.txt"), "fresh develop");
     git(source, ["add", "upstream.txt"]);
     git(source, ["commit", "--quiet", "-m", "advance develop"]);
-    const second = await requestJson("/api/jobs", { request: "Second independent fix.", mode: "fix-and-validate" });
+    const second = await requestJson("/api/jobs", { request: "Second independent fix.", mode });
     assert.equal(second.response.status, 202);
     assert.notEqual(second.body.job.sharedWorkspace.branch, firstBranch);
     assert.equal(second.body.job.sharedWorkspace.baseCommit, git(source, ["rev-parse", "HEAD"]));
@@ -2110,6 +2187,7 @@ test("shared dashboard jobs refresh develop, reuse one checkout and reacquire he
     rmSync(source, { recursive: true, force: true });
   }
 });
+}
 
 for (const shared of [false, true]) {
 test(`dashboard validation rejects sibling evidence in ${shared ? "shared" : "isolated"} mode`, async () => {
