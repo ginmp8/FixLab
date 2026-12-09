@@ -131,6 +131,9 @@ fixlab <repository> [--runtime <agency|copilot>]
 
 Opens an interactive FixLab agent in the selected repository, retaining context
 for onboarding, diagnosis, scoped changes, validation, and authorized PR work.
+Interactive startup reuses the packaged agent's shared guidance while retaining
+the selected environment and workflow settings, keeping the initial command
+within Windows shell limits without taking over terminal input.
 
 Use `fixlab run <repository> -- <request>` when the complete request is already
 known and should execute without first entering the interactive conversation.
