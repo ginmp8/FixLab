@@ -27,6 +27,10 @@ export function diagnosticText(value) {
   if (/\\(?:u[0-9a-f]{4}|x[0-9a-f]{2})/iu.test(value)) {
     return "[Encoded content omitted]";
   }
+  if (/[\t\r\n]/u.test(value) &&
+      /(?:https?|wss?):\/\/|\[URL omitted\]/iu.test(value.replace(/[\t\r\n]/gu, ""))) {
+    return "[URL-containing content omitted]";
+  }
   const lines = [];
   const redactor = createCommandOutputRedactor(line => lines.push(line));
   let fence = null;

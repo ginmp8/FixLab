@@ -240,7 +240,7 @@ export function validatePort(value) {
   return port;
 }
 
-function validateProfile(profile, repository, requireAuthentication) {
+function validateProfile(profile, repository, requireAuthentication, authenticationStatusPaths = undefined) {
   const missing = [];
   let gates;
   if (repository) {
@@ -365,7 +365,7 @@ function validateProfile(profile, repository, requireAuthentication) {
           repository,
           browserAutomation.workingDirectory
         );
-        const missingStatusPaths = authentication.statusPaths.filter(
+        const missingStatusPaths = (authenticationStatusPaths ?? authentication.statusPaths).filter(
           (statusPath) => !existsSync(resolve(authenticationRoot, statusPath))
         );
         if (missingStatusPaths.length > 0) {
@@ -824,6 +824,16 @@ function reviewedJobProfile(job, repository) {
   return profile;
 }
 
+function prepareJobSharedWorktree(job, options) {
+  const profile = reviewedJobProfile(job, options.repository);
+  return prepareSharedWorktree({
+    ...options, profile, jobId: job.id,
+    onCommitBound(updatedProfile) {
+      job.validationProfileRevision = hash(JSON.stringify(updatedProfile));
+    }
+  });
+}
+
 function initializeJobValidation(job, repository) {
   const profile = reviewedJobProfile(job, repository);
   job.validationSession ??= new ValidationSession(
@@ -1133,7 +1143,7 @@ function repositoryReadyForJob(readiness, job) {
       (readiness.configurationReady && allowsDraftIntegrationDeferral(job))));
 }
 
-export function inspectRepository(repository) {
+export function inspectRepository(repository, { browserTarget = "", targetEnvironment = "", mode = "" } = {}) {
   const resolvedRepository = resolve(repository);
   pruneArtifactDirectories(resolvedRepository);
   if (
@@ -1169,7 +1179,8 @@ export function inspectRepository(repository) {
     if (!profile || typeof profile !== "object" || Array.isArray(profile)) {
       throw new Error("profile root must be a JSON object");
     }
-    const liveTestProfile = validateLiveTestProfile(profile, resolvedRepository);
+    const target = selectedBrowserTarget(profile, browserTarget, targetEnvironment, mode, resolvedRepository);
+    const liveTestProfile = validateProfile(profile, resolvedRepository, true, target?.statusPaths);
     const configuration = liveTestProfile.ok
       ? liveTestProfile
       : validateLiveTestConfiguration(profile, resolvedRepository);
@@ -4312,6 +4323,8 @@ export function createDashboardServer({
     const snapshot = {
       ...dashboardSnapshot(sourceJob),
       validationProfileRevision: hash(JSON.stringify(profile)),
+      executionAudit: { events: [], dropped: 0 },
+      diagnosticsCaptured: false,
       id: randomUUID(),
       fileAccess: null,
       sourceEditReview: null,
@@ -4598,10 +4611,8 @@ export function createDashboardServer({
     try {
       if (job.mode === "fix-and-validate" || currentProfile.worktreeSetup?.refreshAllJobs === true ||
           job.sharedWorkspace) {
-        job.sharedWorkspace = prepareSharedWorktree({
+        job.sharedWorkspace = prepareJobSharedWorktree(job, {
           repository: resolvedRepository,
-          profile: loadRepositoryProfile(resolvedRepository),
-          jobId: job.id,
           saved: job.sharedWorkspace,
           reviewedWorkspace: job.reviewedWorkspace,
           onStash(receipt) {
@@ -4620,7 +4631,7 @@ export function createDashboardServer({
         job.workspaceReview = null;
         if (job.sharedWorkspace) {
           persistDashboardState();
-          const readiness = inspectRepository(resolvedRepository);
+          const readiness = inspectRepository(resolvedRepository, job);
           if (!repositoryReadyForJob(readiness, job)) {
             throw new Error(`Shared checkout configuration is not ready after branch acquisition: ${readiness.error}`);
           }
@@ -7107,9 +7118,8 @@ ${validation.gates.some(gate => gate.liveTestPhase) ? "- Staged DEV validation: 
           persistDashboardState();
           restartedJob = createRestartedJob(source, "running");
           restartedJob.workspaceStash = workspaceStash;
-          restartedJob.sharedWorkspace = prepareSharedWorktree({
-            repository: resolvedRepository, profile: loadRepositoryProfile(resolvedRepository),
-            jobId: restartedJob.id
+          restartedJob.sharedWorkspace = prepareJobSharedWorktree(restartedJob, {
+            repository: resolvedRepository
           });
         } catch (error) {
           sendJson(response, 409, { error: error.message });
@@ -7697,7 +7707,9 @@ ${validation.gates.some(gate => gate.liveTestPhase) ? "- Staged DEV validation: 
         return;
       }
 
-      const readiness = inspectRepository(resolvedRepository);
+      const readiness = inspectRepository(resolvedRepository, {
+        browserTarget: hostedTarget?.id, targetEnvironment, mode: body.mode
+      });
       if (!readiness.repositoryReady || !repositoryReadyForJob(readiness, {
             mode: body.mode, workflow, deferValidation, manualLocalhostTest,
             runAllUiScenarios, testEvidence

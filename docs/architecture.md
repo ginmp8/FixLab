@@ -76,12 +76,23 @@ timed-out operation is never automatically replayed.
 Job admission retains a hash of the reviewed repository profile and whether the
 environment was explicitly selected. Queued and recovered jobs check that
 identity before workspace preparation or executor startup; changed profiles
-require a newly reviewed job. Staged live validation never upgrades an inferred
+require a newly reviewed job. The sole automatic profile transition is the
+shared checkout's verified update of an ignored `validation.expectedCommit`
+pin to its acquired HEAD; the job records that exact new revision, without
+accepting changes to other reviewed fields. Staged live validation never upgrades an inferred
 environment into explicit DEV consent: both automatic and manually selected
 gates enforce the job's retained explicit selection at execution. Deferred code
 work remains admissible without authorizing those gates. A fresh restart pins
 the current reviewed profile while preserving, not inventing, the environment
-choice and clearing prior executor grants. Dashboard readiness also permits
+choice and clearing prior executor grants, execution audit and diagnostic-capture
+availability. Same-job resume retains its own recorded evidence.
+Hosted browser-only admission checks the selected target's separate authentication
+paths, not local browser state; local jobs retain their local readiness checks.
+Neither state-file presence nor admission substitutes for fresh authentication proof.
+Diagnostic capture and export conservatively omit whole URL-containing excerpts
+with ASCII tabs or line breaks, including split schemes and previously omitted
+URL prefixes, rather than retaining potentially private URL continuations.
+Dashboard readiness also permits
 configured draft code work with pending live sign-in without selecting
 unverified/deferred local checks; ready publication and explicit live modes stay
 blocked until their prerequisites are met. Configuration-ready profiles retain
