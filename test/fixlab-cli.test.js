@@ -41,6 +41,12 @@ function run(args, cwd, environment = {}, input = undefined, timeout = undefined
   });
 }
 
+function unquotedRuntimeArguments(output) {
+  const line = output.split(/\r?\n/u).find(value => value.startsWith("ARGS:"));
+  assert.ok(line, "the runtime shim must report its launch arguments");
+  return line.slice("ARGS:".length).replace(/"([^"]*)"/gu, "$1");
+}
+
 async function availableLoopbackPort() {
   const probe = createServer();
   await new Promise((resolvePort, reject) => {
@@ -348,7 +354,7 @@ test("CLI preserves model selection without interpreting request text as flags",
         { ...environment, ...(options.length ? {} : { FIXLAB_MODEL: "hydrafusion" }) }
       );
       assert.equal(result.status, 0, result.stderr);
-      assert.match(result.stdout, new RegExp(`--model ${model.replaceAll(".", "\\.")}`));
+      assert.match(unquotedRuntimeArguments(result.stdout), new RegExp(`--model ${model.replaceAll(".", "\\.")}`));
       assert.equal(result.stdout.includes("--experimental"), model === "hydrafusion");
       assert.match(result.stdout, /Explain --model in request text/);
     }
@@ -1915,8 +1921,8 @@ test("run passes the stable Copilot FixLab agent through Agency with real DEV re
 
     assert.equal(result.status, 0);
     assert.match(
-      result.stdout,
-      /ARGS:copilot --session-id [a-f0-9-]{36} -- --plugin-dir [^\r\n]+ --agent fixlab:fixlab/
+      unquotedRuntimeArguments(result.stdout),
+      /copilot --session-id [a-f0-9-]{36} -- --plugin-dir [^\r\n]+ --agent fixlab:fixlab/
     );
     assert.doesNotMatch(result.stdout, /--interactive/);
     assert.match(result.stdout, /Use development as the user-selected validation environment/);
@@ -2194,7 +2200,7 @@ test("run launches the FixLab plugin directly through Copilot", () => {
 
     assert.equal(result.status, 0);
     assert.match(
-      result.stdout,
+      unquotedRuntimeArguments(result.stdout),
       /--plugin-dir [^\r\n]+ --agent fixlab:fixlab/
     );
     assert.match(result.stdout, /--autopilot/);
@@ -2263,7 +2269,7 @@ test("run selects HydraFusion through Copilot CLI arguments or environment", () 
       environment
     );
     assert.equal(explicit.status, 0);
-    assert.match(explicit.stdout, /--experimental --model hydrafusion/);
+    assert.match(unquotedRuntimeArguments(explicit.stdout), /--experimental --model hydrafusion/);
 
     const fromEnvironment = run(
       [
@@ -2281,7 +2287,7 @@ test("run selects HydraFusion through Copilot CLI arguments or environment", () 
     );
     assert.equal(fromEnvironment.status, 0);
     assert.match(
-      fromEnvironment.stdout,
+      unquotedRuntimeArguments(fromEnvironment.stdout),
       /--experimental --model hydrafusion/
     );
   } finally {
@@ -2321,7 +2327,7 @@ test("run without a request preserves interactive Agency mode", () => {
 
     assert.equal(result.status, 0);
     assert.match(
-      result.stdout,
+      unquotedRuntimeArguments(result.stdout),
       /--plugin-dir [^\r\n]+ --agent fixlab:fixlab/
     );
     assert.doesNotMatch(result.stdout, /--interactive/);
@@ -2338,7 +2344,7 @@ test("run without a request preserves interactive Agency mode", () => {
 
     assert.equal(directResult.status, 0);
     assert.match(
-      directResult.stdout,
+      unquotedRuntimeArguments(directResult.stdout),
       /--plugin-dir [^\r\n]+ --agent fixlab:fixlab/
     );
     assert.doesNotMatch(directResult.stdout, /--interactive/);
