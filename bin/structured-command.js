@@ -227,9 +227,10 @@ export function createCommandOutputRedactor(onLine) {
       if (sanitize(continuation) !== continuation) { pendingCredentialValue = true; }
     }
     if (!pendingCredentialValue) {
-      const token = canonical.match(/"(?:\\.|[^"\\])*"\s*$/u)?.[0].trim()
+      const token = canonical.match(/(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')\s*$/u)?.[0].trim()
         ?? canonical.slice(-128).match(/[a-z_$][a-z0-9_$ \t-]*$/iu)?.[0].trim() ?? sanitized.trim();
       const key = token.startsWith('"') ? credentialJsonKey(token)
+        : token.startsWith("'") ? credentialJsonKey(JSON.stringify(token.slice(1, -1)))
         : /^[a-z_$][a-z0-9_$ \t-]*$/iu.test(token) ? credentialJsonKey(JSON.stringify(token)) : null;
       if (key) { pendingCredentialKey = true; }
     }

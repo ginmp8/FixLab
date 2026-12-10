@@ -143,6 +143,10 @@ test("structured execution keeps compact diagnostics and redacted evidence", asy
             `console.log(${JSON.stringify('{\n  "Account\\u004bey"\n  : "key-separator-private-value"\n}')});`,
             `console.log(${JSON.stringify('{\n  "Acc\\u0065ssKey"\n\n  :\n\n  "key-value-separator-private-value"\n}')});`,
             `console.log(${JSON.stringify("_password\n=\nplain-key-separator-private-value")});`,
+            `console.log(${JSON.stringify("{\n  'token'\n  : 'single-key-private'\n}")});`,
+            `console.log(${JSON.stringify("+ 'AccessKey'\n+\n+ :\n+\n+ 'single-diff-private'")});`,
+            `console.log(${JSON.stringify("'password'\n=\n'single-value-private'")});`,
+            `console.log(${JSON.stringify("'token'\nReadable after single-quoted key discussion.")});`,
             `console.log(${JSON.stringify("https://reviewer:\nurl-line-private-value@example.invalid")});`,
             `console.log(${JSON.stringify("ht\ntps://reviewer:scheme-line-private-value@example.invalid")});`,
             `console.log(${JSON.stringify("Authorization:\nBearer\nauth-line-private-value")});`,
@@ -261,6 +265,8 @@ test("structured execution keeps compact diagnostics and redacted evidence", asy
     assert.doesNotMatch(stdoutEvidence, /header-key-private|serialized-stream-private/u);
     assert.doesNotMatch(stdoutEvidence, /quote-record-private|quote-prefix-private/u);
     assert.doesNotMatch(stdoutEvidence, /diff-separator-private/u);
+    assert.doesNotMatch(stdoutEvidence, /single-key-private|single-diff-private|single-value-private/u);
+    assert.match(stdoutEvidence, /Readable after single-quoted key discussion\./u);
     assert.doesNotMatch(stdoutEvidence, /stream-limit-private/u);
     assert.doesNotMatch(stdoutEvidence, /uri-key-private|uri-quote-prefix-private/u);
     assert.doesNotMatch(stdoutEvidence, /uri-shell-segment-private|uri-single-segment-private|uri-quoted-tail-private|uri-last-at-private/u);

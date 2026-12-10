@@ -157,7 +157,7 @@ Each stream retains a dangling credential key, assignment, argument or auth
 scheme until its following scalar value arrives, including across chunks and
 blank lines. The entire following value line is redacted rather than guessing a
 delimiter; oversized values are omitted and clear that pending state.
-Recognized quoted or plain keys can also precede their `:`/`=` separator on a
+Recognized single-quoted, double-quoted or plain keys can also precede their `:`/`=` separator on a
 separate line. A following separator activates value redaction, including a third
 value line; without that separator, the next unrelated diagnostic stays readable.
 Command evidence and forwarded ticket diagnostics share one bounded streaming
