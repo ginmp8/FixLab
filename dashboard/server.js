@@ -4229,7 +4229,11 @@ export function createDashboardServer({
     ]);
     return [
       ...publicHistory(completedJobs),
-      ...persistedJobs.filter((job) => !liveIds.has(job.id))
+      ...persistedJobs.filter((job) => !liveIds.has(job.id)).map(job => {
+        const summary = { ...job };
+        delete summary.executionAudit;
+        return summary;
+      })
     ].slice(0, MAX_DASHBOARD_HISTORY_ENTRIES);
   }
 

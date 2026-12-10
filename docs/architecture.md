@@ -1035,6 +1035,9 @@ unclassified; only an exact complete allowlisted command can be retained.
 The same policy revalidates historical captures at export. Audit HTTP/MCP reads
 and ZIP exports share current canonical local/hosted authentication-path
 filtering; a missing/invalid current profile prevents safe audit reads.
+Historical dashboard summaries omit raw execution audits from response copies.
+The persisted evidence remains intact and is available only through the dedicated
+audit endpoint's current authentication-path filtering, including after restart.
 Capture is private to the checkout's Git directory, rejects symbolic links and
 hard-linked files, and is limited to 20 job captures, 1000 events and 256 KiB per
 job. Old events are dropped with a visible count. Storage failures are explicit,

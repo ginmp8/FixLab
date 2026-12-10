@@ -5159,6 +5159,65 @@ test("job audit trail is read-only, identity-bound and retained across dashboard
   }
 });
 
+test("historical dashboard summaries omit raw audit paths after authentication policy changes", async () => {
+  const repository = createGitRepository();
+  let launches = 0;
+  const executor = input => {
+    launches += 1;
+    if (launches === 1) {
+      input.onAudit(auditToolEvent({ type: "tool.execution_start", data: {
+        toolCallId: "historical-source", toolName: "view",
+        arguments: { path: "src/history-session.js" }
+      } }, repository));
+    }
+    return { completion: Promise.resolve({ code: 1 }), terminate() {} };
+  };
+  let current = await startDashboard(repository, executor);
+  const waitFailed = async () => {
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      if ((await jsonRequest(current.url, "/api/job")).body.job?.status === "failed") { return; }
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    assert.fail("Fixture job did not finish.");
+  };
+  try {
+    const first = await jsonRequest(current.url, "/api/jobs", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ request: "Inspect the historical source fixture.", mode: "validate-only" })
+    });
+    assert.equal(first.response.status, 202, first.body.error);
+    await waitFailed();
+    assert.equal((await jsonRequest(current.url, "/api/job/dismiss", { method: "POST" })).response.status, 202);
+    assert.equal((await jsonRequest(current.url, "/api/jobs", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ request: "Inspect another fixture.", mode: "validate-only" })
+    })).response.status, 202);
+    await waitFailed();
+    await current.dashboard.close();
+    const profilePath = join(repository, ".github", "fixlab", "repository-profile.json");
+    const profile = JSON.parse(readFileSync(profilePath, "utf8"));
+    profile.browserAutomation.authentication.statusPaths = ["src/history-session.js"];
+    writeFileSync(profilePath, JSON.stringify(profile));
+    current = await startDashboard(repository, () => { assert.fail("History reads must not execute work."); });
+    const state = (await jsonRequest(current.url, "/api/status")).body;
+    for (const body of [state, (await jsonRequest(current.url, "/api/job")).body]) {
+      const historical = body.history.find(job => job.id === first.body.job.id);
+      assert.ok(historical, "The first job must remain non-current history after restart.");
+      assert.equal(Object.hasOwn(historical, "executionAudit"), false);
+      assert.doesNotMatch(JSON.stringify(body.history), /history-session\.js/u);
+    }
+    const audit = await jsonRequest(current.url,
+      `/api/job/audit?jobId=${first.body.job.id}&instanceId=${state.instanceId}`);
+    assert.equal(audit.response.status, 200, audit.body.error);
+    assert.equal(audit.body.events.length, 1, "History projection must not mutate persisted audit evidence.");
+    assert.deepEqual(audit.body.events[0].paths, []);
+    assert.equal(launches, 2);
+  } finally {
+    await current.dashboard.close();
+    rmSync(repository, { recursive: true, force: true });
+  }
+});
+
 function diagnosticZipEntries(archive) {
   const entries = new Map();
   let offset = 0;
