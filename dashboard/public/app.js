@@ -1100,6 +1100,8 @@ const playwrightStatus = document.querySelector("#playwright-status");
 const playwrightGuidance = document.querySelector("#playwright-guidance");
 const playwrightCheck = document.querySelector("#playwright-check");
 const playwrightConnect = document.querySelector("#playwright-connect");
+const playwrightTarget = document.querySelector("#playwright-target");
+let selectedAuthenticationReady = false;
 const frontendStatusBadge = document.querySelector("#frontend-status");
 const frontendGuidance = document.querySelector("#frontend-guidance");
 const frontendStart = document.querySelector("#frontend-start");
@@ -1610,6 +1612,19 @@ function formatDuration(milliseconds) {
 function renderReadiness(readiness) {
   repositoryReadiness = readiness;
   dashboardRepository = readiness.repository;
+  const selectedTarget = activeJob
+    ? activeJob.browserTarget || "local" : playwrightTarget.value || "local";
+  playwrightTarget.replaceChildren(
+    new Option("Local application", "local"),
+    ...(readiness.browserTargets ?? []).map(target => {
+      const option = new Option(`${target.id} (${target.environment.toUpperCase()})`, target.id);
+      option.dataset.environment = target.environment;
+      return option;
+    })
+  );
+  playwrightTarget.value = [...playwrightTarget.options].some(option => option.value === selectedTarget)
+    ? selectedTarget : "local";
+  if (playwrightTarget.value !== selectedTarget) { selectedAuthenticationReady = false; }
   document.querySelector("#workspace-title").textContent = readiness.profileName || "FixLab";
   document.querySelector("#workspace-repository").textContent = readiness.repository;
   const explicitLive = form.querySelector('[name="manualLocalhostTest"]').checked ||
@@ -1617,23 +1632,28 @@ function renderReadiness(readiness) {
   const draftOnly = readiness.draftOnlyReady && !explicitLive &&
     form.querySelector('[name="mode"]:checked')?.value === "fix-and-validate" &&
     (form.querySelector('[name="deferValidation"]').checked || readiness.draftCodeReady === true);
-  const ready = readiness.repositoryReady && (readiness.profileReady || draftOnly);
-  const authenticationPending = readiness.configurationReady === true && !readiness.profileReady;
+  const hostedSelected = form.querySelector('[name="mode"]:checked')?.value === "playwright-only" &&
+    playwrightTarget.value !== "local";
+  const hostedReady = hostedSelected && selectedAuthenticationReady && readiness.configurationReady;
+  const ready = readiness.repositoryReady && (hostedSelected ? hostedReady : readiness.profileReady || draftOnly);
+  const authenticationPending = readiness.configurationReady === true && !readiness.profileReady && !hostedReady;
   const apiOnly = readiness.playwrightMode === "api";
   const unitTestsOnly = readiness.unitTestsOnly === true;
   const noUi = apiOnly || unitTestsOnly;
-  postUiBlocked = noUi;
+  postUiBlocked = noUi || hostedSelected;
   for (const name of ["prestartFrontend", "manualLocalhostTest", "recordPlaywrightVideo", "runAllUiScenarios"]) {
     const input = document.querySelector(`[name="${name}"]`);
     if (input) {
-      input.disabled = noUi;
-      if (noUi) { input.checked = false; }
+      const unavailable = noUi || (hostedSelected && name !== "recordPlaywrightVideo");
+      input.disabled = unavailable;
+      if (unavailable) { input.checked = false; }
     }
   }
   const mutationSelect = document.querySelector('[name="testMutationMode"]');
   if (mutationSelect) {
-    mutationSelect.disabled = unitTestsOnly;
+    mutationSelect.disabled = unitTestsOnly || hostedSelected;
     if (unitTestsOnly) { mutationSelect.value = ""; }
+    if (hostedSelected) { mutationSelect.value = "none"; }
   }
   const browserOnlyMode = document.querySelector('[name="mode"][value="playwright-only"]');
   if (browserOnlyMode) {
@@ -2125,6 +2145,10 @@ function updateLiveTestRetryAvailability() {
 
 function renderPlaywrightStatus(status) {
   playwrightAuthenticationRunning = Boolean(status.running);
+  selectedAuthenticationReady = status.ready === true &&
+    (status.browserTarget ?? "local") === playwrightTarget.value;
+  playwrightTarget.disabled = Boolean(activeJob) || status.running;
+  if (repositoryReadiness) { renderReadiness(repositoryReadiness); }
   updateLiveTestRetryAvailability();
   playwrightStatus.className = `badge ${
     status.running ? "running" : status.ready ? "passed" : "blocked"
@@ -2311,10 +2335,29 @@ frontendStop.addEventListener("click", async () => {
 
 async function refreshPlaywrightStatus() {
   try {
-    renderPlaywrightStatus(await fetchJson("/api/playwright/status"));
+    const selection = authenticationSelection();
+    const query = new URLSearchParams(selection);
+    renderPlaywrightStatus(await fetchJson(`/api/playwright/status?${query}`));
   } catch (error) {
     playwrightGuidance.textContent = error.message;
   }
+}
+
+function authenticationSelection() {
+  if (activeJob) {
+    return { browserTarget: activeJob.browserTarget || "local", targetEnvironment: activeJob.targetEnvironment || "" };
+  }
+  return { browserTarget: playwrightTarget.value,
+    targetEnvironment: playwrightTarget.selectedOptions[0]?.dataset.environment ?? "" };
+}
+
+async function connectPlaywright() {
+  const selection = authenticationSelection();
+  if (selection.browserTarget === "local") { await startFrontend(); }
+  return fetchJson("/api/playwright/connect", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ...selection, instanceId: dashboardInstanceId, confirmed: true })
+  });
 }
 
 async function refreshPlaywrightEvidence() {
@@ -3248,7 +3291,10 @@ form.addEventListener("submit", async (event) => {
           ? "per-bug"
           : "common",
         runAllUiScenarios: data.get("runAllUiScenarios") === "on",
-        targetEnvironment: data.get("targetEnvironment"),
+        targetEnvironment: data.get("mode") === "playwright-only" && playwrightTarget.value !== "local"
+          ? authenticationSelection().targetEnvironment : data.get("targetEnvironment"),
+        ...(data.get("mode") === "playwright-only" && playwrightTarget.value !== "local"
+          ? { browserTarget: playwrightTarget.value } : {}),
         testMutationMode: data.get("testMutationMode") ?? "",
         allowPostRequests: !allowPostRequestsInput.disabled && data.get("allowPostRequests") === "on",
         postWriteApprovalConfirmed: !allowPostRequestsInput.disabled && data.get("allowPostRequests") === "on",
@@ -3636,9 +3682,8 @@ connectRetryLiveTestButton.addEventListener("click", async () => {
   connectRetryLiveTestButton.disabled = true;
   try {
     pendingRetryAfterConnectJobId = activeJob?.id ?? null;
-    await startFrontend();
     renderPlaywrightStatus(
-      await fetchJson("/api/playwright/connect", { method: "POST" })
+      await connectPlaywright()
     );
     jobInputMessage.textContent =
       "Sign in in the Edge window that opened. FixLab retries the live test automatically when authentication completes.";
@@ -3706,6 +3751,11 @@ approvePullRequestButton.addEventListener("click", async () => {
 });
 
 playwrightCheck.addEventListener("click", refreshPlaywrightStatus);
+playwrightTarget.addEventListener("change", () => {
+  selectedAuthenticationReady = false;
+  if (repositoryReadiness) { renderReadiness(repositoryReadiness); }
+  void refreshPlaywrightStatus();
+});
 playwrightEvidenceRefresh.addEventListener(
   "click",
   refreshPlaywrightEvidence
@@ -3715,9 +3765,8 @@ playwrightConnect.addEventListener("click", async () => {
   formError.textContent = "";
   playwrightConnect.disabled = true;
   try {
-    await startFrontend();
     renderPlaywrightStatus(
-      await fetchJson("/api/playwright/connect", { method: "POST" })
+      await connectPlaywright()
     );
   } catch (error) {
     formError.textContent = error.message;

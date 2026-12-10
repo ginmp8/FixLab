@@ -2125,6 +2125,65 @@ test("session controls reconnect, confirm another owner and resume its stopped j
   }
 });
 
+test("first-time hosted sign-in works before any job without starting local React", async ({ page }) => {
+  const directory = mkdtempSync(join(tmpdir(), "fixlab-hosted-auth-ui-"));
+  let server;
+  try {
+    const profile = JSON.parse(readFileSync(join(repository, ".github", "fixlab", "repository-profile.json"), "utf8"));
+    profile.browserAutomation.authentication = {
+      required: true, command: "node authenticate.cjs", proofCommand: "node proof.cjs",
+      statusPaths: [".auth/local/state.json"]
+    };
+    profile.browserAutomation.targets = {
+      "hosted-dev": { environment: "dev", url: "https://portal.dev.example.test/",
+        statusPaths: [".auth/hosted/state.json"] }
+    };
+    Object.assign(profile.browserAutomation.testSynthesis, {
+      defaultDataSource: "non-production-read-only", mutationMode: "none"
+    });
+    mkdirSync(join(directory, ".github", "fixlab"), { recursive: true });
+    writeFileSync(join(directory, ".github", "fixlab", "repository-profile.json"), JSON.stringify(profile));
+    writeFileSync(join(directory, "authenticate.cjs"),
+      'if (process.env.FIXLAB_BROWSER_TARGET !== "hosted-dev" || process.env.FIXLAB_TARGET_ENVIRONMENT !== "dev") process.exit(9); const fs = require("node:fs"); fs.mkdirSync(".auth/hosted", { recursive: true }); fs.writeFileSync(".auth/hosted/state.json", "{}");');
+    writeFileSync(join(directory, "proof.cjs"),
+      'if (!require("node:fs").existsSync(".auth/hosted/state.json")) process.exit(9);');
+    let executions = 0;
+    server = createDashboardServer({ repository: directory, packageRoot, browserOpener() {},
+      browserOwnership: () => null,
+      executor() {
+        executions += 1;
+        let finish;
+        const completion = new Promise(resolve => { finish = resolve; });
+        return { completion, terminate() { finish({ code: null, signal: "SIGTERM" }); } };
+      } });
+    const url = (await server.listen({ port: await availablePort() })).url;
+    let frontendStarts = 0;
+    await page.route("**/api/frontend/start", async route => {
+      frontendStarts += 1;
+      await route.fulfill({ status: 409, contentType: "application/json", body: '{"error":"Hosted sign-in must not start React"}' });
+    });
+    await openWorkflowControls(page, url);
+    await expect(page.getByLabel("Authentication target")).toBeVisible({ timeout: 3000 });
+    await page.getByLabel("Authentication target").selectOption("hosted-dev");
+    await page.getByRole("button", { name: "Connect Playwright", exact: true }).click();
+    await expect(page.locator("#playwright-status")).toHaveText("Connected", { timeout: 15000 });
+    expect(frontendStarts).toBe(0);
+    expect((await (await page.request.get(`${url}/api/status`)).json()).job).toBeNull();
+    await page.locator('input[name="mode"][value="playwright-only"]').check();
+    await page.locator("#request").fill("Validate the selected hosted DEV fixture.");
+    await expect(page.locator("#start-button")).toBeEnabled();
+    await page.locator("#start-button").click();
+    await expect.poll(() => executions).toBe(1);
+    const state = await (await page.request.get(`${url}/api/status`)).json();
+    expect(state.job.browserTarget).toBe("hosted-dev");
+    expect(state.job.targetEnvironment).toBe("dev");
+    await expect(page.getByLabel("Authentication target")).toBeDisabled();
+  } finally {
+    await server?.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test("configured clones show sign-in guidance instead of asking to add a repository", async ({ page }) => {
   const directory = mkdtempSync(join(tmpdir(), "fixlab-sign-in-ui-"));
   let server;

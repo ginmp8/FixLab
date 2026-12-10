@@ -824,16 +824,6 @@ function reviewedJobProfile(job, repository) {
   return profile;
 }
 
-function prepareJobSharedWorktree(job, options) {
-  const profile = reviewedJobProfile(job, options.repository);
-  return prepareSharedWorktree({
-    ...options, profile, jobId: job.id,
-    onCommitBound(updatedProfile) {
-      job.validationProfileRevision = hash(JSON.stringify(updatedProfile));
-    }
-  });
-}
-
 function initializeJobValidation(job, repository) {
   const profile = reviewedJobProfile(job, repository);
   job.validationSession ??= new ValidationSession(
@@ -1199,6 +1189,8 @@ export function inspectRepository(repository, { browserTarget = "", targetEnviro
         devApiConfigured: devApi.configured,
         devApiSetupError: devApi.error,
         environments: configuredValidationEnvironments(profile),
+        browserTargets: Object.entries(configuredBrowserTargets(profile, resolvedRepository))
+          .map(([id, target]) => ({ id, environment: target.environment })),
         liveValidationPhases: stagedLiveValidationGates(profile).map(gate => ({
           id: gate.id, command: `${gate.command} ${gate.args.join(" ")}`,
           workingDirectory: gate.workingDirectory
@@ -3662,10 +3654,12 @@ function authenticationProofIdentity(configuration, job) {
   });
 }
 
-function playwrightAuthenticationStatus(repository, connection, job) {
+function playwrightAuthenticationStatus(repository, connection, job, selection = undefined) {
   let configuration;
   try {
-    configuration = playwrightAuthenticationConfig(repository, { apiProof: connection.apiProof === true, job });
+    configuration = playwrightAuthenticationConfig(repository, {
+      apiProof: connection.apiProof === true, job: selection ?? job ?? connection.selection
+    });
   } catch (error) {
     return {
       configured: false,
@@ -3706,6 +3700,7 @@ function playwrightAuthenticationStatus(repository, connection, job) {
       paths.every((entry) => entry.ready) && proofMatches,
     statePresent: paths.length > 0 && paths.every((entry) => entry.ready),
     proofConfigured: Boolean(configuration.proofCommand),
+    browserTarget: configuration.environment.FIXLAB_BROWSER_TARGET ?? "local",
     runId: connection.runId ?? null,
     running: Boolean(connection.handle),
     error: "",
@@ -4391,6 +4386,43 @@ export function createDashboardServer({
       job.finishedAt ?? job.lastActivityAt ?? job.createdAt
     );
     return Number.isFinite(timestamp) && timestamp < cutoff;
+  }
+
+  function prepareJobSharedWorktree(job, options) {
+    const profile = reviewedJobProfile(job, options.repository);
+    const previousRevision = hash(JSON.stringify(profile));
+    return prepareSharedWorktree({
+      ...options, profile, jobId: job.id,
+      onCommitBound(updatedProfile) {
+        const revision = hash(JSON.stringify(updatedProfile));
+        for (const admitted of [job, currentJob, ...queuedJobs, ...heldJobs]) {
+          if (admitted?.validationProfileRevision === previousRevision) {
+            admitted.validationProfileRevision = revision;
+          }
+        }
+        job.validationProfileRevision = revision;
+      }
+    });
+  }
+
+  function authenticationContext(values = {}) {
+    if (values.browserTarget === undefined && values.targetEnvironment === undefined) {
+      return currentJob ?? playwrightConnection.selection;
+    }
+    const profile = loadRepositoryProfile(resolvedRepository);
+    const browserTarget = values.browserTarget ?? "local";
+    if (typeof browserTarget !== "string") {
+      throw new Error("Authentication browserTarget must be a profile-approved target.");
+    }
+    const targetEnvironment = validateTargetEnvironment(values.targetEnvironment, configuredValidationEnvironments(profile));
+    const target = selectedBrowserTarget(profile, browserTarget, targetEnvironment, "playwright-only", resolvedRepository);
+    if (currentJob && ((currentJob.browserTarget || "") !== (target?.id ?? "") ||
+        currentJob.targetEnvironment !== targetEnvironment)) {
+      const error = new Error("Authentication must use the current job's selected target and environment; dismiss it before selecting another target.");
+      error.code = "AUTHENTICATION_TARGET_CONFLICT";
+      throw error;
+    }
+    return currentJob ?? { browserTarget: target?.id ?? "", targetEnvironment, mode: "playwright-only" };
   }
 
   async function startJob(job, prompt, resume = false) {
@@ -7918,13 +7950,24 @@ ${validation.gates.some(gate => gate.liveTestPhase) ? "- Staged DEV validation: 
       request.method === "GET" &&
       requestUrl.pathname === "/api/playwright/status"
     ) {
+      let selection;
+      try {
+        selection = authenticationContext(Object.fromEntries(
+          ["browserTarget", "targetEnvironment"].filter(name => requestUrl.searchParams.has(name))
+            .map(name => [name, requestUrl.searchParams.get(name)])
+        ));
+      } catch (error) {
+        sendJson(response, error.code === "AUTHENTICATION_TARGET_CONFLICT" ? 409 : 400, { error: error.message });
+        return;
+      }
       sendJson(
         response,
         200,
         playwrightAuthenticationStatus(
           resolvedRepository,
           playwrightConnection,
-          currentJob
+          currentJob,
+          selection
         )
       );
       return;
@@ -8036,6 +8079,7 @@ ${validation.gates.some(gate => gate.liveTestPhase) ? "- Staged DEV validation: 
     ) {
       let proofOnly = false;
       let apiProof = false;
+      let selection = currentJob ?? playwrightConnection.selection;
       if (request.headers["content-type"]?.startsWith("application/json")) {
         const body = await readJsonBody(request);
         if ((body.proofOnly !== undefined && typeof body.proofOnly !== "boolean") ||
@@ -8043,7 +8087,8 @@ ${validation.gates.some(gate => gate.liveTestPhase) ? "- Staged DEV validation: 
           sendJson(response, 400, { error: "proofOnly and apiProof must be booleans" });
           return;
         }
-        if (body.proofOnly === true || body.apiProof === true) {
+        const explicitTarget = body.browserTarget !== undefined || body.targetEnvironment !== undefined;
+        if (body.proofOnly === true || body.apiProof === true || explicitTarget) {
           const expectedOrigin = `http://${DASHBOARD_HOST}:${server.address().port}`;
           if (request.headers.host !== new URL(expectedOrigin).host || request.headers.origin !== expectedOrigin) {
             sendJson(response, 403, { error: "Fresh proof requires the owning dashboard origin" });
@@ -8055,6 +8100,15 @@ ${validation.gates.some(gate => gate.liveTestPhase) ? "- Staged DEV validation: 
           }
           proofOnly = body.proofOnly === true;
           apiProof = body.apiProof === true;
+        }
+        try {
+          selection = authenticationContext(body);
+          if (apiProof && selection?.browserTarget) {
+            throw new Error("Hosted browser targets cannot be used for API authentication proof.");
+          }
+        } catch (error) {
+          sendJson(response, error.code === "AUTHENTICATION_TARGET_CONFLICT" ? 409 : 400, { error: error.message });
+          return;
         }
       }
       if (playwrightConnection.handle) {
@@ -8075,9 +8129,10 @@ ${validation.gates.some(gate => gate.liveTestPhase) ? "- Staged DEV validation: 
         });
         return;
       }
+      const authenticationJob = currentJob;
       let configuration;
       try {
-        configuration = playwrightAuthenticationConfig(resolvedRepository, { apiProof, job: currentJob });
+        configuration = playwrightAuthenticationConfig(resolvedRepository, { apiProof, job: selection });
       } catch (error) {
         sendJson(response, 400, { error: error.message });
         return;
@@ -8111,7 +8166,7 @@ ${validation.gates.some(gate => gate.liveTestPhase) ? "- Staged DEV validation: 
       }
       try {
         await reserveTestingForRequest(currentJob?.status === "running" ? currentJob : null, response);
-        if (playwrightConnection.handle || response.destroyed || closing) {
+        if (playwrightConnection.handle || response.destroyed || closing || currentJob !== authenticationJob) {
           throw new Error("Authentication start was cancelled or another owned authentication is already running.");
         }
       } catch (error) {
@@ -8121,8 +8176,8 @@ ${validation.gates.some(gate => gate.liveTestPhase) ? "- Staged DEV validation: 
       playwrightConnection.lastResult = null;
       playwrightConnection.proof = null;
       playwrightConnection.apiProof = apiProof;
+      playwrightConnection.selection = selection;
       playwrightConnection.runId = randomUUID();
-      const authenticationJob = currentJob;
       const startAuthentication = (proving = false) => {
       const proofIdentity = proving ? authenticationProofIdentity(configuration, authenticationJob) : null;
       const diagnostics = createAuthenticationDiagnostics();

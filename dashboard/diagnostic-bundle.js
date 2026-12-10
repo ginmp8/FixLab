@@ -27,6 +27,9 @@ export function diagnosticText(value) {
   if (/\\(?:u[0-9a-f]{4}|x[0-9a-f]{2})/iu.test(value)) {
     return "[Encoded content omitted]";
   }
+  if (/<\s*\/?\s*(?:pre|code)\b/iu.test(value)) {
+    return "[HTML code content omitted]";
+  }
   if (/[\t\r\n]/u.test(value) &&
       /(?:https?|wss?):\/\/|\[URL omitted\]/iu.test(value.replace(/[\t\r\n]/gu, ""))) {
     return "[URL-containing content omitted]";

@@ -79,7 +79,10 @@ identity before workspace preparation or executor startup; changed profiles
 require a newly reviewed job. The sole automatic profile transition is the
 shared checkout's verified update of an ignored `validation.expectedCommit`
 pin to its acquired HEAD; the job records that exact new revision, without
-accepting changes to other reviewed fields. Staged live validation never upgrades an inferred
+accepting changes to other reviewed fields. The same verified transition updates
+matching admitted revisions for queued and held jobs, so another job's legitimate
+pin refresh does not prevent reacquiring their saved branches.
+Staged live validation never upgrades an inferred
 environment into explicit DEV consent: both automatic and manually selected
 gates enforce the job's retained explicit selection at execution. Deferred code
 work remains admissible without authorizing those gates. A fresh restart pins
@@ -89,9 +92,16 @@ availability. Same-job resume retains its own recorded evidence.
 Hosted browser-only admission checks the selected target's separate authentication
 paths, not local browser state; local jobs retain their local readiness checks.
 Neither state-file presence nor admission substitutes for fresh authentication proof.
+Before any job exists, the dashboard's Authentication target selection can start
+the reviewed hosted sign-in and proof helper with the target's explicit environment.
+It does not start local React or admit an unauthenticated job. The selection is
+validated against current profile targets, bound to the owning dashboard's
+confirmed request, and cannot override an existing job's selected target.
 Diagnostic capture and export conservatively omit whole URL-containing excerpts
 with ASCII tabs or line breaks, including split schemes and previously omitted
 URL prefixes, rather than retaining potentially private URL continuations.
+Excerpts containing HTML `pre` or `code` tags are also omitted in full, including
+inline, attributed, mixed-case, closing-only and unclosed code blocks.
 Dashboard readiness also permits
 configured draft code work with pending live sign-in without selecting
 unverified/deferred local checks; ready publication and explicit live modes stay

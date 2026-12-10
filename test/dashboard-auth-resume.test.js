@@ -20,23 +20,37 @@ test("connect-then-retry starts the profile authentication through the API", () 
   const handler = appSource.slice(
     appSource.indexOf("connectRetryLiveTestButton.addEventListener")
   );
-  assert.match(handler, /\/api\/playwright\/connect/u);
-  assert.match(handler, /method: "POST"/u);
+  assert.match(handler, /await connectPlaywright\(\)/u);
 });
 
-test("connecting Playwright starts the frontend first", () => {
+test("connecting Playwright starts local React first but never starts it for hosted targets", async () => {
   for (const marker of [
     'playwrightConnect.addEventListener("click"',
     'connectRetryLiveTestButton.addEventListener("click"'
   ]) {
     const handler = appSource.slice(appSource.indexOf(marker));
-    assert.ok(
-      handler.indexOf("await startFrontend()") <
-        handler.indexOf("/api/playwright/connect"),
-      marker
-    );
+    assert.match(handler, /await connectPlaywright\(\)/u, marker);
   }
-  assert.match(appSource, /\/api\/frontend\/start/u);
+  const start = appSource.indexOf("async function connectPlaywright()");
+  const body = appSource.slice(start, appSource.indexOf("\nasync function refreshPlaywrightEvidence", start));
+  for (const browserTarget of ["local", "hosted-dev"]) {
+    const calls = [];
+    const selection = { browserTarget, targetEnvironment: "dev" };
+    const connect = runInNewContext(`(${body})`, {
+      authenticationSelection: () => selection, dashboardInstanceId: "instance",
+      startFrontend: async () => { calls.push("frontend"); },
+      fetchJson: async (url, options) => {
+        calls.push(url);
+        assert.equal(options.method, "POST");
+        assert.deepEqual(JSON.parse(options.body), {
+          ...selection, instanceId: "instance", confirmed: true
+        });
+      }
+    });
+    await connect();
+    assert.deepEqual(calls, browserTarget === "local"
+      ? ["frontend", "/api/playwright/connect"] : ["/api/playwright/connect"]);
+  }
 });
 
 test("the live test is retried only after successful authentication", async () => {
