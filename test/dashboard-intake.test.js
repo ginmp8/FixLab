@@ -817,6 +817,11 @@ test("security discovery omits credential-bearing ticket fields, comments and at
       'node inspect.mjs --url="https://reviewer:space synthetic-private-value"@example.invalid/path',
       'https://reviewer:space synthetic-private-value"tail@example.invalid/path',
       "See https://review er:synthetic-private-value@example.invalid/path",
+      String.raw`https:/\reviewer:synthetic-private-value@example.invalid/path`,
+      String.raw`https:\\reviewer:synthetic-private-value@example.invalid/path`,
+      "https:/reviewer:synthetic-private-value@example.invalid/path",
+      "https:reviewer:synthetic-private-value@example.invalid/path",
+      "https://reviewer:first@\nsynthetic-private-value@example.invalid/path",
       "https://reviewer:synthetic-private-value<span>@</span>example.invalid",
       'https://reviewer:synthetic-private-value<span class="text">@</span>example.invalid',
       'https://reviewer:synthetic-private-value<<span>span class="text">@</span>example.invalid',
@@ -3326,10 +3331,15 @@ test("ticket output is redacted before forwarding, including split credentials a
         onOutput(stream, text) {
           displayed.push({ stream, text });
           assert.doesNotMatch(JSON.stringify(displayed), /ticket-spaced-private/u);
+          assert.doesNotMatch(JSON.stringify(displayed), /ticket-mixed-private|ticket-backslash-private|ticket-multi-at-private/u);
           assert.doesNotMatch(JSON.stringify(displayed), /stdout-private|stdout-basic-private|stderr-private|private-key-body|result-private|auth-forward-private|url-forward-private|opaque-pem-body|ticket-container-private|ticket-quoted-private|ticket-later-private|ticket-closing-private|ticket-scheme-private|ticket-standalone-private|ticket-overflow-private|ticket-header-dangling-private/);
         },
         executor(options) {
           options.onOutput("stdout", "Safe progress.\nAuthor");
+          options.onOutput("stdout", String.raw`https:/\reviewer:ticket-mixed-private@example.invalid/path` + "\n");
+          options.onOutput("stdout", String.raw`https:\\reviewer:ticket-backslash-private@example.invalid/path` + "\n");
+          options.onOutput("stdout", "https://reviewer:first@\n");
+          options.onOutput("stdout", "ticket-multi-at-private@example.invalid/path\n");
           options.onOutput("stdout", "ization: Bearer synthetic\nhttps://reviewer:space ticket-spaced-private\n");
           options.onOutput("stdout", "suffix@example.invalid/path\nAuthor");
           options.onOutput("stdout", 'ization: Bearer synthetic\nnode inspect.mjs --url="https://reviewer:space ticket-spaced-private\n');

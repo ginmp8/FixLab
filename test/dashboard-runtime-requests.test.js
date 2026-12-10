@@ -253,6 +253,11 @@ test("shell URL authorities retain credential checks across adjacent quoted segm
   commands.push('node inspect.mjs "https://reviewer:space synthetic-private-value"@example.invalid/path');
   commands.push('https://reviewer:space synthetic-private-value"tail@example.invalid/path');
   commands.push("See https://review er:synthetic-private-value@example.invalid/path");
+  for (const delimiter of ["/\\", "\\\\", "/", "", "///"]) {
+    commands.push(`https:${delimiter}reviewer:synthetic-private-value@example.invalid/path`);
+    commands.push(`node inspect.mjs --url='https:${delimiter}reviewer:synthetic-private-value@example.invalid/path'`);
+  }
+  commands.push("https://reviewer:first@\nsynthetic-private-value@example.invalid/path");
   for (const quote of ['"', "'"]) {
     for (const suffix of [
       ":suffix@example.invalid",
@@ -281,6 +286,8 @@ test("shell URL authorities retain credential checks across adjacent quoted segm
     'node inspect.mjs --url="https://example.invalid/path" --owner="support@example.invalid"',
     "node inspect.mjs --url=https://example.invalid:443 --owner=support@example.invalid",
     'node inspect.mjs "https://example.invalid" "support@example.invalid"',
+    String.raw`node inspect.mjs --url='https:/\example.invalid/path' --owner='support@example.invalid'`,
+    String.raw`node inspect.mjs --url='https:\\example.invalid/path' --owner='support@example.invalid'`,
     `node inspect.mjs --url="https://example.invalid/path":'suffix withspace@example.invalid'`
   ]) {
     assert.equal(safeRuntimeText(command), true);

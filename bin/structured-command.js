@@ -164,22 +164,23 @@ function unclosedOmittedStructure(line, newline) {
 
 function createUrlContinuationTracker() {
   let suffix = "";
-  let authority = false;
+  let phase = "";
   return {
     write(text) {
       for (const character of text) {
         if (/[\t\r\n]/u.test(character)) { continue; }
-        if (authority) {
-          if (!/[/?#@]/u.test(character)) { continue; }
-          authority = false;
+        if (phase === "slashes" && /[\\/]/u.test(character)) { continue; }
+        if (phase) {
+          if (!/[\\/?#]/u.test(character)) { phase = "authority"; continue; }
+          phase = "";
           suffix = "";
         }
         suffix = `${suffix}${character}`.slice(-8);
-        if (/https?:\/\/$/iu.test(suffix)) { authority = true; suffix = ""; }
+        if (/https?:$/iu.test(suffix)) { phase = "slashes"; suffix = ""; }
       }
     },
-    get pending() { return authority || /(?:https?:?\/?|h|ht|htt)$/iu.test(suffix); },
-    reset() { suffix = ""; authority = false; }
+    get inAuthority() { return phase === "authority"; },
+    get pending() { return Boolean(phase) || /(?:^|[^a-z0-9])(?:https?|h|ht|htt)$/iu.test(suffix); },
   };
 }
 
@@ -207,9 +208,10 @@ export function createCommandOutputRedactor(onLine) {
   let urlLines = [];
   let urlCharacters = 0;
   let discardedUrl = false;
+  const urlTracker = createUrlContinuationTracker();
   const normalized = value => value.replace(/[\t\r\n]/gu, "");
-  const possibleUrl = value => /https?:\/\/[^/?#@]*$/iu.test(value) ||
-    /(?:^|[^a-z0-9])(?:h|ht|htt|https?:?\/?)$/iu.test(value);
+  const possibleUrl = value => /https?:[\\/]*[^\\/?#]*$/iu.test(value) ||
+    /(?:^|[^a-z0-9])(?:h|ht|htt|https?)$/iu.test(value);
 
   const retainFollowing = (line, newline = true) => {
     const sanitized = sanitize(line);
@@ -328,6 +330,7 @@ export function createCommandOutputRedactor(onLine) {
   };
 
   const observeOmittedFragment = (text, newline = false) => {
+    urlTracker.write(text);
     if (urlLines.length) { discardedUrl = true; flush(true); }
     const input = credentialStructure || pendingCredentialKey || pendingCredentialValue
       ? text : `${omittedPrefix}${text}`;
@@ -356,26 +359,22 @@ export function createCommandOutputRedactor(onLine) {
   };
   return {
     observeOmittedFragment,
-    write(line, omitted = false, newline = true, urlContinuation) {
+    write(line, omitted = false, newline = true) {
       if (omitted || line.length > MAX_LINE_CHARACTERS) {
-        if (urlContinuation === undefined) {
-          const tracker = createUrlContinuationTracker();
-          tracker.write(line);
-          urlContinuation = tracker.pending;
-        }
-        discardedUrl ||= urlLines.length > 0 || urlContinuation;
         if (!observedOmittedLine) { observeOmittedFragment(line, newline); }
+        discardedUrl ||= urlLines.length > 0 || urlTracker.pending;
         observedOmittedLine = false;
         omittedPrefix = "";
         flush(true);
         publish("[Oversized output line omitted by the capture limit]", newline);
         return;
       }
+      const resumedAuthority = urlTracker.inAuthority;
+      urlTracker.write(line);
       if (discardedUrl) {
-        if (/^[/?#]/u.test(line.trimStart())) { discardedUrl = false; }
-        else {
+        discardedUrl = urlTracker.pending;
+        if (!resumedAuthority || !/^[\\/?#]/u.test(line.trimStart())) {
           emit(line, newline, "[Unreviewable credential URL omitted]", true);
-          if (/[/?#@]/u.test(line)) { discardedUrl = false; }
           return;
         }
       }
@@ -384,7 +383,7 @@ export function createCommandOutputRedactor(onLine) {
         if (urlLines.length >= 16 || urlCharacters + line.length > MAX_LINE_CHARACTERS) {
           flush(true);
           emit(line, newline, "[Unreviewable credential URL omitted]", true);
-          discardedUrl = !/[/?#@]/u.test(line) || possibleUrl(candidate);
+          discardedUrl = urlTracker.pending;
           return;
         }
         urlLines.push({ line, newline });
@@ -394,7 +393,7 @@ export function createCommandOutputRedactor(onLine) {
     },
     finish() {
       const candidate = normalized(urlLines.map(entry => entry.line).join("\n"));
-      const url = candidate.match(/https?:\/\/[^/?#@]*$/iu)?.[0];
+      const url = candidate.match(/https?:[\\/]*[^\\/?#]*$/iu)?.[0];
       let omitted = false;
       if (url) {
         try { new URL(url); } catch (error) {
@@ -827,7 +826,6 @@ function createCollector(path) {
   let capturedBytes = 0;
   let totalBytes = 0;
   let remainder = "";
-  const oversizedUrl = createUrlContinuationTracker();
   let oversizedLine = false;
   let oversizedLines = 0;
   let truncated = false;
@@ -956,15 +954,12 @@ function createCollector(path) {
       const omitted = oversizedLine || line.length > MAX_LINE_CHARACTERS;
       if (omitted) {
         oversizedLines += 1;
-        oversizedUrl.write(line);
         if (oversizedLine) { redactor.observeOmittedFragment(line, true); }
       }
       oversizedLine = false;
-      redactor.write(line, omitted, true, omitted ? oversizedUrl.pending : undefined);
-      oversizedUrl.reset();
+      redactor.write(line, omitted, true);
     }
     if (oversizedLine || remainder.length > MAX_LINE_CHARACTERS) {
-      oversizedUrl.write(remainder);
       redactor.observeOmittedFragment(remainder);
       oversizedLine = true;
       remainder = "";
@@ -977,10 +972,9 @@ function createCollector(path) {
         oversizedLines += 1;
       }
       if (oversizedLine) {
-        oversizedUrl.write(remainder);
         redactor.observeOmittedFragment(remainder);
       }
-      redactor.write(remainder, oversizedLine, false, oversizedLine ? oversizedUrl.pending : undefined);
+      redactor.write(remainder, oversizedLine, false);
       remainder = "";
     }
     redactor.finish();

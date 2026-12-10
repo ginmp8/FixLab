@@ -146,6 +146,11 @@ test("structured execution keeps compact diagnostics and redacted evidence", asy
             `console.log(${JSON.stringify("https://reviewer:space stream-url-private-value\nsuffix@example.invalid/path")});`,
             `console.log(${JSON.stringify('node inspect.mjs --url="https://reviewer:space stream-url-private-value\nsuffix"@example.invalid/path')});`,
             `console.log(${JSON.stringify("See https://review er:stream-url-private-value\nsuffix@example.invalid/path")});`,
+            `console.log(${JSON.stringify(String.raw`https:/\reviewer:url-delimiter-private@example.invalid/path`)});`,
+            `console.log(${JSON.stringify(String.raw`https:\\reviewer:url-delimiter-private@example.invalid/path`)});`,
+            `console.log(${JSON.stringify("https:/reviewer:url-delimiter-private@example.invalid/path")});`,
+            `console.log(${JSON.stringify("https:reviewer:url-delimiter-private@example.invalid/path")});`,
+            `console.log(${JSON.stringify("https://reviewer:first@\nstream-multi-at-private@example.invalid/path")});`,
             `console.log(${JSON.stringify('{\n  "Account\\u004bey": "pretty-account-private-value"\n}')});`,
             `console.log(${JSON.stringify('{\n  "Acc\\u0065ssKey":\n    "split-access-private-value"\n}')});`,
             `console.log(${JSON.stringify("password=\nline-private-value")});`,
@@ -280,6 +285,7 @@ test("structured execution keeps compact diagnostics and redacted evidence", asy
     assert.doesNotMatch(stdoutEvidence, /url-segment-private-value/u);
     assert.doesNotMatch(stdoutEvidence, /url-boundary-private-value/u);
     assert.doesNotMatch(stdoutEvidence, /stream-url-private-value/u);
+    assert.doesNotMatch(stdoutEvidence, /url-delimiter-private|stream-multi-at-private/u);
     assert.match(stdoutEvidence, /Readable after single-quoted key discussion\./u);
     assert.doesNotMatch(stdoutEvidence, /stream-limit-private/u);
     assert.doesNotMatch(stdoutEvidence, /uri-key-private|uri-quote-prefix-private/u);
@@ -310,6 +316,23 @@ test("oversized lines remain bounded and never expose partial credentials", asyn
   redactor.write("spaced-overflow-private@example.invalid/path");
   redactor.finish();
   assert.doesNotMatch(lines.join("\n"), /spaced-overflow-private/u);
+  for (const [prefix, ending, continuation] of [
+    ["https://reviewer:", "@", ""],
+    [String.raw`https:/\reviewer:`, "@", ""],
+    [String.raw`https:\\reviewer:`, "@", ""],
+    ["", " https:", "//reviewer:"],
+    ["", " https:/", String.raw`\reviewer:`],
+    ["", " h", "ttps://reviewer:"]
+  ]) {
+    const displayed = [];
+    const bounded = createCommandOutputRedactor(line => {
+      displayed.push(line);
+      assert.doesNotMatch(displayed.join("\n"), /multi-at-overflow-private/u);
+    });
+    bounded.write(`${prefix}${"x".repeat(70000)}${ending}`);
+    bounded.write(`${continuation}multi-at-overflow-private@example.invalid/path`);
+    bounded.finish();
+  }
   const repository = createRepository();
   const output = capture();
   try {

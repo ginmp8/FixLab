@@ -123,7 +123,7 @@ function quotedAuthorityContinuation(value, scope, limit) {
     if (++scanned > limit) { return { limit: true }; }
     const character = value[index];
     if (/[\t\r\n]/u.test(character)) { continue; }
-    if (character === "/" || (!quote && /\s/u.test(character)) ||
+    if (/[\\/]/u.test(character) || (!quote && /\s/u.test(character)) ||
         (!quote && (/[<>;]/u.test(character) ||
           (!shellArgument && /[,()[\]{}]/u.test(character))))) { break; }
     if (character === "@" && (!quote || shellArgument)) {
@@ -141,7 +141,7 @@ function quotedAuthorityContinuation(value, scope, limit) {
 }
 
 export function credentialUrlSpans(value) {
-  if (!/h[\t\r\n]*t[\t\r\n]*t[\t\r\n]*p(?:[\t\r\n]*s)?[\t\r\n]*:[\t\r\n]*\/[\t\r\n]*\//iu.test(value)) {
+  if (!/h[\t\r\n]*t[\t\r\n]*t[\t\r\n]*p(?:[\t\r\n]*s)?[\t\r\n]*:/iu.test(value)) {
     return [];
   }
   const offsets = [];
@@ -149,7 +149,7 @@ export function credentialUrlSpans(value) {
   for (let index = 0; index < value.length; index++) {
     if (/[\t\r\n]/u.test(value[index])) { continue; }
     offsets.push(index);
-    characters.push(value[index]);
+    characters.push(value[index] === "\\" ? "/" : value[index]);
   }
   const normalized = characters.join("");
   const scopes = [];
@@ -171,7 +171,7 @@ export function credentialUrlSpans(value) {
   const continuations = new Map();
   let continuationBudget = 16 * value.length;
   let cursor = 0;
-  for (const scheme of normalized.matchAll(/https?:\/\//giu)) {
+  for (const scheme of normalized.matchAll(/https?:\/*/giu)) {
     const start = offsets[scheme.index];
     while (cursor < scopes.length && scopes[cursor].index < start) {
       active.push(scopes[cursor++]);
@@ -205,11 +205,11 @@ export function credentialUrlSpans(value) {
       spans.push({ start, end: continuation });
       continue;
     }
-    let length = candidate.match(/^https?:\/\/[^/\s]+@/iu)?.[0].length;
+    let length = candidate.match(/^https?:\/*[^/?#\s]+@/iu)?.[0].length;
     if (!length) {
       const unquotedArgument = !scope && /(?:^|\s)--?[\w-]+=$/u.test(value.slice(0, start));
       const bounded = unquotedArgument ? candidate.split(/\s+(?=--?[A-Za-z])/u, 1)[0] : candidate;
-      const authority = bounded.match(/^https?:\/\/([^/?#]*)/iu)?.[1] ?? "";
+      const authority = bounded.match(/^https?:\/*([^/?#]*)/iu)?.[1] ?? "";
       const separator = authority.lastIndexOf("@");
       const userinfo = authority.slice(0, separator);
       const host = authority.slice(separator + 1).match(/^\S+/u)?.[0];

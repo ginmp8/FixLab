@@ -173,10 +173,13 @@ Command evidence and forwarded ticket diagnostics share one bounded streaming
 redactor with independent stdout/stderr state. Bare Bearer/Basic schemes retain
 the following payload even when the header itself was already redacted.
 Credential URL classification joins ASCII tab/CR/LF across capture lines and
-maps matches back to the original line boundaries. Incomplete URL candidates
-retain spaces within their authorities until a real URI delimiter arrives, so
-streaming cannot publish a private prefix before a later line supplies `@`.
-Oversized-line tracking uses the same boundary rule. Incomplete URL candidates
+maps matches back to the original line boundaries. HTTP(S) classification accepts
+the URL parser's absent, single, repeated and mixed forward/backslash authority
+delimiters while preserving original offsets and quote boundaries.
+Incomplete URL candidates retain spaces and every `@` within their authorities
+until a path, query or fragment delimiter arrives, so streaming cannot publish a
+private prefix before a later line supplies the final `@`.
+Normal and oversized fragments share the same URL continuation tracker. Incomplete URL candidates
 retain at most 16 lines and 64 KiB; exceeding either budget explicitly omits the
 unreviewable continuation through its URI delimiter instead of leaking a tail.
 Ordinary URLs and subsequent diagnostics remain readable. Private-key blocks
