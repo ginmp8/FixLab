@@ -170,7 +170,7 @@ function createUrlContinuationTracker() {
       for (const character of text) {
         if (/[\t\r\n]/u.test(character)) { continue; }
         if (authority) {
-          if (!/[/?#\s@]/u.test(character)) { continue; }
+          if (!/[/?#@]/u.test(character)) { continue; }
           authority = false;
           suffix = "";
         }
@@ -208,7 +208,7 @@ export function createCommandOutputRedactor(onLine) {
   let urlCharacters = 0;
   let discardedUrl = false;
   const normalized = value => value.replace(/[\t\r\n]/gu, "");
-  const possibleUrl = value => /https?:\/\/[^/?#\s@]*$/iu.test(value) ||
+  const possibleUrl = value => /https?:\/\/[^/?#@]*$/iu.test(value) ||
     /(?:^|[^a-z0-9])(?:h|ht|htt|https?:?\/?)$/iu.test(value);
 
   const retainFollowing = (line, newline = true) => {
@@ -394,7 +394,7 @@ export function createCommandOutputRedactor(onLine) {
     },
     finish() {
       const candidate = normalized(urlLines.map(entry => entry.line).join("\n"));
-      const url = candidate.match(/https?:\/\/[^/?#\s@]*$/iu)?.[0];
+      const url = candidate.match(/https?:\/\/[^/?#@]*$/iu)?.[0];
       let omitted = false;
       if (url) {
         try { new URL(url); } catch (error) {

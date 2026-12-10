@@ -3325,10 +3325,15 @@ test("ticket output is redacted before forwarding, including split credentials a
         repository: fixture.repository, prompt: "Fixture",
         onOutput(stream, text) {
           displayed.push({ stream, text });
+          assert.doesNotMatch(JSON.stringify(displayed), /ticket-spaced-private/u);
           assert.doesNotMatch(JSON.stringify(displayed), /stdout-private|stdout-basic-private|stderr-private|private-key-body|result-private|auth-forward-private|url-forward-private|opaque-pem-body|ticket-container-private|ticket-quoted-private|ticket-later-private|ticket-closing-private|ticket-scheme-private|ticket-standalone-private|ticket-overflow-private|ticket-header-dangling-private/);
         },
         executor(options) {
           options.onOutput("stdout", "Safe progress.\nAuthor");
+          options.onOutput("stdout", "ization: Bearer synthetic\nhttps://reviewer:space ticket-spaced-private\n");
+          options.onOutput("stdout", "suffix@example.invalid/path\nAuthor");
+          options.onOutput("stdout", 'ization: Bearer synthetic\nnode inspect.mjs --url="https://reviewer:space ticket-spaced-private\n');
+          options.onOutput("stdout", 'suffix"@example.invalid/path\nAuthor');
           options.onOutput("stderr", "pass");
           options.onOutput("stdout", "ization: Bearer stdout-private\n");
           options.onOutput("stdout", "Ba");

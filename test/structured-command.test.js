@@ -17,6 +17,7 @@ import { PassThrough } from "node:stream";
 import test, { after } from "node:test";
 import {
   executeStructuredCommand,
+  createCommandOutputRedactor,
   resolveWindowsAzureCommand,
   parseStructuredCommandArguments
 } from "../bin/structured-command.js";
@@ -142,6 +143,9 @@ test("structured execution keeps compact diagnostics and redacted evidence", asy
             `console.log(${JSON.stringify('node inspect.mjs --url="https://reviewer:space url-segment-private-value"@example.invalid/path')});`,
             `console.log(${JSON.stringify('https://reviewer:space url-boundary-private-value"tail@example.invalid/path')});`,
             `console.log(${JSON.stringify("See https://review er:url-boundary-private-value@example.invalid/path")});`,
+            `console.log(${JSON.stringify("https://reviewer:space stream-url-private-value\nsuffix@example.invalid/path")});`,
+            `console.log(${JSON.stringify('node inspect.mjs --url="https://reviewer:space stream-url-private-value\nsuffix"@example.invalid/path')});`,
+            `console.log(${JSON.stringify("See https://review er:stream-url-private-value\nsuffix@example.invalid/path")});`,
             `console.log(${JSON.stringify('{\n  "Account\\u004bey": "pretty-account-private-value"\n}')});`,
             `console.log(${JSON.stringify('{\n  "Acc\\u0065ssKey":\n    "split-access-private-value"\n}')});`,
             `console.log(${JSON.stringify("password=\nline-private-value")});`,
@@ -275,6 +279,7 @@ test("structured execution keeps compact diagnostics and redacted evidence", asy
     assert.doesNotMatch(stdoutEvidence, /url-space-private-value/u);
     assert.doesNotMatch(stdoutEvidence, /url-segment-private-value/u);
     assert.doesNotMatch(stdoutEvidence, /url-boundary-private-value/u);
+    assert.doesNotMatch(stdoutEvidence, /stream-url-private-value/u);
     assert.match(stdoutEvidence, /Readable after single-quoted key discussion\./u);
     assert.doesNotMatch(stdoutEvidence, /stream-limit-private/u);
     assert.doesNotMatch(stdoutEvidence, /uri-key-private|uri-quote-prefix-private/u);
@@ -299,6 +304,12 @@ test("structured execution keeps compact diagnostics and redacted evidence", asy
 });
 
 test("oversized lines remain bounded and never expose partial credentials", async () => {
+  const lines = [];
+  const redactor = createCommandOutputRedactor(line => lines.push(line));
+  redactor.write(`https://reviewer:space ${"x".repeat(70000)}`);
+  redactor.write("spaced-overflow-private@example.invalid/path");
+  redactor.finish();
+  assert.doesNotMatch(lines.join("\n"), /spaced-overflow-private/u);
   const repository = createRepository();
   const output = capture();
   try {
