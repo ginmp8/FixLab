@@ -101,16 +101,13 @@ Hosted targets accept profile-approved non-production environment names, includi
 custom QA names, while rejecting production aliases, live and local environments.
 Browser-only form submissions explicitly retain the selected target, including
 local, rather than allowing URLs in the request text to override that choice.
-Diagnostic capture and export conservatively omit whole URL-containing excerpts
-with ASCII tabs or line breaks, including split schemes and previously omitted
-URL prefixes, rather than retaining potentially private URL continuations.
-Excerpts containing HTML `pre` or `code` tags are also omitted in full, including
-inline, attributed, mixed-case, closing-only and unclosed code blocks.
-After code-block filtering, command-bearing prose, inline code, options and
-invocation-like excerpts are conservatively omitted in full. Only complete
-commands accepted by the execution-audit allowlist can bypass this omission;
-credential filtering still applies. This intentionally loses surrounding prose
-rather than exporting private positional or named command arguments.
+Diagnostic capture and export retain prompt/response text only when the entire
+value is a complete command accepted by the shared execution-audit allowlist.
+All other free-form text is replaced with an omission marker, including ordinary
+summaries, unknown commands, inline code, URLs, source and encoded private state.
+This intentionally sacrifices narrative excerpts: a command-name denylist cannot
+reliably distinguish unfamiliar commands and private arguments from prose.
+Validated structured tool audit events and validation status values remain available.
 Dashboard readiness also permits
 configured draft code work with pending live sign-in without selecting
 unverified/deferred local checks; ready publication and explicit live modes stay
@@ -1014,15 +1011,14 @@ other clients use the dashboard link. This does not replace host permission
 controls or provide a full, tamper-proof system audit.
 
 `fixlab dashboard --runtime copilot --diagnostics` separately opts into local
-postmortem capture for subsequent SDK executions. It records redacted, bounded
-prompt/assistant excerpts and the validated tool audit stream, not raw CLI debug
+postmortem capture for subsequent SDK executions. It records bounded complete
+allowlisted command excerpts and the validated tool audit stream, not raw CLI debug
 logs, arbitrary command arguments, tool response bodies, source code, hidden
 reasoning or browser state. The original CLI/SDK log level remains unchanged.
-Markdown code forms are omitted before redaction. Structured data is omitted
-from its first delimiter or browser-state key through the rest of the excerpt,
-regardless of prose prefixes, rather than retaining individual payload fields.
-Excerpts containing Unicode/hex escape sequences are conservatively omitted,
-not decoded into potentially private serialized payloads. Audit HTTP/MCP reads
+Free-form prompt/assistant text is omitted, not classified by command names or
+credential patterns. Ordinary summaries and unknown command arguments are both
+unclassified; only an exact complete allowlisted command can be retained.
+The same policy revalidates historical captures at export. Audit HTTP/MCP reads
 and ZIP exports share current canonical local/hosted authentication-path
 filtering; a missing/invalid current profile prevents safe audit reads.
 Capture is private to the checkout's Git directory, rejects symbolic links and

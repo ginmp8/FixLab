@@ -5192,15 +5192,21 @@ test("opt-in diagnostic ZIPs retain redacted SDK excerpts and audit identity wit
       'Summary </code>\nclosing-html-source-sentinel'
     ]) { input.onDiagnostic({ kind: "response", text }); }
     for (const text of [
-      "Ran `node reconcile.mjs --tenant tenant-command-private-sentinel --record record-command-private-sentinel` successfully.",
-      "Ran node reconcile.mjs tenant-command-private-sentinel successfully.",
-      "python reconcile.py tenant-command-private-sentinel",
-      "npm test --tenant tenant-command-private-sentinel",
-      "dotnet test\n--filter record-command-private-sentinel",
-      "Run customtool tenant-command-private-sentinel",
-      "Result of `customtool tenant-command-private-sentinel`: succeeded.",
-      "./customtool tenant-command-private-sentinel",
-      "customtool --tenant\ntenant-command-private-sentinel"
+      "Ran `node reconcile.mjs --tenant tenant-argument-private-sentinel --record record-argument-private-sentinel` successfully.",
+      "Ran node reconcile.mjs tenant-argument-private-sentinel successfully.",
+      "python reconcile.py tenant-argument-private-sentinel",
+      "npm test --tenant tenant-argument-private-sentinel",
+      "dotnet test\n--filter record-argument-private-sentinel",
+      "Run customtool tenant-argument-private-sentinel",
+      "Result of `customtool tenant-argument-private-sentinel`: succeeded.",
+      "./customtool tenant-argument-private-sentinel",
+      "customtool --tenant\ntenant-argument-private-sentinel",
+      "echo customer-argument-private-sentinel",
+      "printf customer-argument-private-sentinel",
+      "Write-Output customer-argument-private-sentinel",
+      "unfamiliar-tool customer-argument-private-sentinel",
+      "npm test\ncustomer-argument-private-sentinel",
+      "npx playwright test customer-argument-private-sentinel"
     ]) { input.onDiagnostic({ kind: "response", text }); }
     input.onDiagnostic({ kind: "response", text: "npm test" });
     input.onDiagnostic({ kind: "response", text: "Ordinary validation completed." });
@@ -5234,12 +5240,20 @@ test("opt-in diagnostic ZIPs retain redacted SDK excerpts and audit identity wit
     assert.equal(JSON.parse(entries.get("manifest.json")).jobId, state.job.id);
     assert.match(entries.get("events.jsonl"), /npm test/);
     assert.match(entries.get("events.jsonl"), /example\.js/);
-    assert.match(entries.get("events.jsonl"), /Ordinary validation completed\./u);
+    assert.doesNotMatch(entries.get("events.jsonl"), /Ordinary validation completed\./u);
     assert.ok(entries.get("events.jsonl").trim().split("\n").map(line => JSON.parse(line))
       .some(event => event.kind === "response" && event.text === "npm test"));
-    assert.doesNotMatch(archive.toString(), /command-private-sentinel/u);
+    assert.doesNotMatch(archive.toString(), /argument-private-sentinel/u);
     assert.doesNotMatch(readFileSync(join(repository, ".git", "fixlab", "diagnostics", `${state.job.id}.json`), "utf8"),
-      /command-private-sentinel/u);
+      /argument-private-sentinel/u);
+    const historicalPath = join(repository, ".git", "fixlab", "diagnostics", `${state.job.id}.json`);
+    const historical = JSON.parse(readFileSync(historicalPath, "utf8"));
+    historical.events.push({ timestamp: new Date().toISOString(), kind: "response",
+      text: "echo historical-argument-private-sentinel" });
+    writeFileSync(historicalPath, JSON.stringify(historical));
+    const historicalExport = await fetch(`${current.url}${query}`);
+    assert.equal(historicalExport.status, 200);
+    assert.doesNotMatch(Buffer.from(await historicalExport.arrayBuffer()).toString(), /argument-private-sentinel/u);
     assert.doesNotMatch(archive.toString(), /synthetic-secret|private\.example|person@example|private-result-sentinel|source-sentinel|cookie-payload-sentinel/);
     assert.doesNotMatch(readFileSync(join(repository, ".git", "fixlab", "diagnostics", `${state.job.id}.json`), "utf8"),
       /source-sentinel|cookie-payload-sentinel/);
@@ -5351,7 +5365,7 @@ test("diagnostic URL continuations are omitted from persisted excerpts and expor
       id, stages: Object.fromEntries(excerpts.map((message, index) => [`stage-${index}`, { status: "failed", message }]))
     }));
     assert.doesNotMatch([...entries.values()].join("\n"), /vate-url-sentinel/);
-    assert.match(diagnosticText("A normal\nmultiline summary."), /normal\nmultiline summary/);
+    assert.equal(diagnosticText("A normal\nmultiline summary."), "[Unclassified diagnostic content omitted]");
   } finally {
     rmSync(repository, { recursive: true, force: true });
   }
@@ -5363,8 +5377,13 @@ test("diagnostic storage is bounded and rejects tampering or symlinked export ro
   const root = join(repository, ".git", "fixlab", "diagnostics");
   try {
     const capture = createDiagnosticCapture(repository, id);
-    for (let index = 0; index < 85; index += 1) {
-      capture.record({ kind: "response", text: "Synthetic response. ".repeat(190) });
+    for (let index = 0; index < 300; index += 1) {
+      capture.record({ kind: "tool", audit: auditToolEvent({
+        type: "tool.execution_start", data: {
+          toolCallId: `bounded-${index}`, toolName: "view",
+          arguments: { paths: Array.from({ length: 4 }, (_, path) => `src/${"x".repeat(150)}${path}.js`) }
+        }
+      }, repository) });
     }
     const entries = diagnosticZipEntries(buildDiagnosticBundle(repository, { id }));
     assert.ok(JSON.parse(entries.get("manifest.json")).droppedEvents > 0);
@@ -5394,9 +5413,7 @@ test("diagnostic storage is bounded and rejects tampering or symlinked export ro
     ]) {
       const text = diagnosticText(`${code}\nSafe summary remains.`);
       assert.doesNotMatch(text, /source-sentinel/, code);
-      if (!code.endsWith("source-sentinel") || !code.startsWith("~~~")) {
-        assert.match(text, /Safe summary remains/, code);
-      }
+      assert.equal(text, "[Unclassified diagnostic content omitted]", code);
     }
     for (const state of [
       '{"cookies":[{"name":"session","value":"browser-state-sentinel"}],"origins":[]}',
@@ -5411,7 +5428,7 @@ test("diagnostic storage is bounded and rejects tampering or symlinked export ro
     ]) {
       const text = diagnosticText(`Safe summary remains. Saved browser state: ${state}`);
       assert.doesNotMatch(text, /browser-state-sentinel/, state);
-      assert.match(text, /Safe summary remains|Encoded content omitted/, state);
+      assert.equal(text, "[Unclassified diagnostic content omitted]", state);
     }
   } finally {
     rmSync(repository, { recursive: true, force: true });

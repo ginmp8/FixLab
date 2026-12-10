@@ -996,7 +996,7 @@ test("SDK output preserves final messages and cumulative usage on resume", async
   assert.deepEqual(audit.map(event => event.phase), ["started", "completed"]);
   assert.doesNotMatch(JSON.stringify(audit), /private-query-sentinel|private-result-sentinel/);
   assert.deepEqual(diagnostics.map(event => event.kind), ["prompt", "response"]);
-  assert.match(diagnostics[1].text, /Final message without streaming/);
+  assert.equal(diagnostics[1].text, "[Unclassified diagnostic content omitted]");
   assert.doesNotMatch(JSON.stringify(diagnostics), /synthetic-secret-value|private-query-sentinel|private-result-sentinel/);
   await runCopilotSession({ resume: true, prompt: "Default capture remains off." }, {
     client, ask() {}, output() {},

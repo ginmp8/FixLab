@@ -5,18 +5,16 @@ import {
   renameSync, unlinkSync, writeFileSync
 } from "node:fs";
 import { join } from "node:path";
-import { createCommandOutputRedactor } from "../bin/structured-command.js";
 import { setupPath } from "./repository-setup.js";
 import { retainedAuditCommand, retainedExecutionAudit } from "./execution-audit.js";
-import { safeRuntimeText } from "./runtime-requests.js";
 
 const maxBytes = 256 * 1024;
 const maxEvents = 1000;
 const maxJobs = 20;
 const identity = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u;
 export const DIAGNOSTIC_NOTICE =
-  "Opt-in redacted diagnostic excerpts, not a complete transcript or security audit. " +
-  "Only allowlisted command lines are retained. Other command arguments, raw tool responses, " +
+  "Opt-in structured diagnostic evidence, not a complete transcript or security audit. " +
+  "Prompt and assistant text is omitted unless it is a complete allowlisted command. Other command arguments, raw tool responses, " +
   "source/code blocks, browser state, private URLs, hidden reasoning and uncaptured history are omitted. " +
   "Review the local archive before sharing. Capture is bounded to 1000 events and 256 KiB per job.";
 
@@ -24,59 +22,7 @@ export function diagnosticText(value) {
   if (typeof value !== "string" || value.length > 65536) {
     return "[Oversized or unavailable content omitted]";
   }
-  if (/\\(?:u[0-9a-f]{4}|x[0-9a-f]{2})/iu.test(value)) {
-    return "[Encoded content omitted]";
-  }
-  if (/<\s*\/?\s*(?:pre|code)\b/iu.test(value)) {
-    return "[HTML code content omitted]";
-  }
-  if (/[\t\r\n]/u.test(value) &&
-      /(?:https?|wss?):\/\/|\[URL omitted\]/iu.test(value.replace(/[\t\r\n]/gu, ""))) {
-    return "[URL-containing content omitted]";
-  }
-  const lines = [];
-  const redactor = createCommandOutputRedactor(line => lines.push(line));
-  let fence = null;
-  for (const line of value.split(/\r?\n/u)) {
-    const markdown = line.replace(/^(?:(?: {0,3}>[ \t]?)|(?: {0,3}(?:[-+*]|\d+[.)])[ \t]))+/u, "");
-    const marker = /^\s*(`{3,}|~{3,})/u.exec(markdown)?.[1];
-    if (fence) {
-      if (marker?.[0] === fence[0] && marker.length >= fence.length && markdown.trim() === marker) {
-        fence = null;
-      }
-      continue;
-    }
-    if (marker) {
-      fence = marker;
-      redactor.write("[Code block omitted]");
-      continue;
-    }
-    redactor.write(/^(?: {4}| {0,3}\t)/u.test(markdown) ? "[Code block omitted]" : line);
-  }
-  redactor.finish();
-  const excerpt = lines.join("\n");
-  if (!retainedAuditCommand(excerpt) && (
-      /`|(?:^|\s)--?[a-z][a-z0-9-]*(?:[=\s]|$)|(?:^|\s)(?:\.{1,2}[\\/]|[a-z]:[\\/]|\/[a-z])/iu.test(excerpt) ||
-      /\b(?:ran|run|running|executed?|executing|invoked?|invoking|command|shell)\b/iu.test(excerpt) ||
-      /\b(?:node|npm|npx|pnpm|yarn|dotnet|python[\d.]*|pip[\d.]*|pwsh|powershell|cmd|bash|sh|curl|wget|git|gh|az|docker|kubectl)\s+\S/iu.test(excerpt) ||
-      /\b[\w.-]+\.(?:[cm]?js|py|ps1|sh|bat|cmd|exe)(?:\s|$)/iu.test(excerpt))) {
-    return "[Command-bearing content omitted]";
-  }
-  const cleaned = excerpt
-    .replace(/(?:[{}]|\[(?=\s*(?:[{"'0-9]|true\b|false\b|null\b))|\b(?:cookies|origins|localStorage|sessionStorage|storageState)\s*["']?\s*:)[\s\S]*$/iu,
-      "[Structured or private-state content omitted]")
-    .replace(/```[\s\S]*?(?:```|$)/gu, "[Code block omitted]")
-    .replace(/(?:https?|wss?):\/\/[^\s"'<>]+/giu, "[URL omitted]")
-    .replace(/\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/giu, "[Identity omitted]")
-    .replace(/(?:[A-Z]:[\\/]|\\\\|\/(?:home|Users|tmp|var|etc)\/)[^\s"'<>]+/giu, "[Local path omitted]")
-    .replace(/\b[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\b/giu, "[Identifier omitted]")
-    .split("\n").map(line =>
-      /^\s*[{[<]/u.test(line) && !/^\[(?:REDACTED|Code block omitted|URL omitted|Identity omitted|Local path omitted|Identifier omitted)\]/u.test(line) ||
-      /(?:^|[\s/\\])(?:\.auth|\.env|\.ssh|\.azure|\.edge-profile)(?:[.\s/\\]|$)|storageState|appsettings/iu.test(line)
-        ? "[Structured or private-state content omitted]" : line)
-    .join("\n");
-  if (!safeRuntimeText(cleaned, 65536)) { return "[Sensitive content omitted]"; }
-  return cleaned.length > 4096 ? `${cleaned.slice(0, 4000)}\n[Content truncated]` : cleaned;
+  return retainedAuditCommand(value) ?? "[Unclassified diagnostic content omitted]";
 }
 
 export function validateDiagnosticEvent(value) {
