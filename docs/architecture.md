@@ -108,6 +108,9 @@ summaries, unknown commands, inline code, URLs, source and encoded private state
 This intentionally sacrifices narrative excerpts: a command-name denylist cannot
 reliably distinguish unfamiliar commands and private arguments from prose.
 Validated structured tool audit events and validation status values remain available.
+Validation exports preserve the fixed public stage names. Custom gate IDs and
+unknown stage IDs use stable, distinct SHA-256-derived labels instead of raw
+profile values, so failed checks remain distinguishable without narrative retention.
 Dashboard readiness also permits
 configured draft code work with pending live sign-in without selecting
 unverified/deferred local checks; ready publication and explicit live modes stay
@@ -180,6 +183,9 @@ diagnostic redaction, and result frames are never forwarded.
 URL userinfo classification and command redaction share individual candidate
 boundaries before and after ASCII URL whitespace normalization. Separate quoted
 source values and HTML attributes cannot join a public URL to an unrelated email.
+Bounded URL candidates with literal spaces in userinfo are also checked by the
+URL parser; quoting does not make passwords safe to retain. Unquoted option
+values stop at the next explicit option rather than absorbing an unrelated email.
 Valid serialized strings are checked independently by the bounded JSON decoder;
 remaining command content is checked through that decoder before retention.
 Adjacent shell URL segments are checked for a continuing authority before a

@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import {
   lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync,
@@ -168,6 +168,13 @@ function zip(entries) {
   return Buffer.concat([...local, ...central, end]);
 }
 
+function diagnosticIdentifier(value, kind) {
+  if (kind === "stage" && /^(?:intake|diagnosis|reproduce|fix|review|local-stack|live-test|pr)$/u.test(value)) {
+    return value;
+  }
+  return `${kind}-${createHash("sha256").update(String(value ?? "")).digest("hex").slice(0, 16)}`;
+}
+
 export function buildDiagnosticBundle(repository, job, protectedPaths = []) {
   const { path } = capturePath(repository, job.id, false);
   const data = readCapture(path, job.id, repository, protectedPaths);
@@ -175,10 +182,10 @@ export function buildDiagnosticBundle(repository, job, protectedPaths = []) {
     "not-run", "not-required", "held", "queued", "cancelled"].includes(value) ? value : "unverified";
   const checks = {
     stages: Object.entries(job.stages ?? {}).slice(0, 20).map(([id, stage]) => ({
-      name: diagnosticText(id), status: status(stage.status), message: diagnosticText(stage.message ?? "")
+      name: diagnosticIdentifier(id, "stage"), status: status(stage.status), message: diagnosticText(stage.message ?? "")
     })),
     gates: (job.validationSession?.summary()?.gates ?? job.validation?.gates ?? []).slice(0, 100).map(gate => ({
-      name: diagnosticText(gate.id), status: status(gate.status), message: diagnosticText(gate.message ?? "")
+      name: diagnosticIdentifier(gate.id, "gate"), status: status(gate.status), message: diagnosticText(gate.message ?? "")
     }))
   };
   return zip([

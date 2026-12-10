@@ -192,8 +192,29 @@ export function credentialUrlSpans(value) {
       }
       end = lower;
     }
-    const match = normalized.slice(scheme.index, end).match(/^https?:\/\/[^/\s]+@/iu);
-    if (match) { spans.push({ start, end: offsets[scheme.index + match[0].length - 1] + 1 }); }
+    const candidate = normalized.slice(scheme.index, end);
+    let length = candidate.match(/^https?:\/\/[^/\s]+@/iu)?.[0].length;
+    if (!length) {
+      const unquotedArgument = !scope && /(?:^|\s)--?[\w-]+=$/u.test(value.slice(0, start));
+      const bounded = unquotedArgument ? candidate.split(/\s+(?=--?[A-Za-z])/u, 1)[0] : candidate;
+      const authority = bounded.match(/^https?:\/\/([^/?#"'<>]*)/iu)?.[1] ?? "";
+      const separator = authority.lastIndexOf("@");
+      const userinfo = authority.slice(0, separator);
+      const host = authority.slice(separator + 1).match(/^\S+/u)?.[0];
+      const spaced = separator >= 0 && host &&
+        (scope || start === 0 || /^[^\s:]+:/u.test(userinfo))
+        ? `${scheme[0]}${userinfo}@${host}` : null;
+      if (spaced) {
+        try {
+          const parsed = new URL(spaced);
+          if (parsed.username || parsed.password) { length = spaced.lastIndexOf("@") + 1; }
+        } catch (error) {
+          if (!(error instanceof TypeError)) { throw error; }
+          return null;
+        }
+      }
+    }
+    if (length) { spans.push({ start, end: offsets[scheme.index + length - 1] + 1 }); }
   }
   return spans;
 }

@@ -5361,10 +5361,29 @@ test("diagnostic URL continuations are omitted from persisted excerpts and expor
     }
     assert.doesNotMatch(readFileSync(join(repository, ".git", "fixlab", "diagnostics", `${id}.json`), "utf8"),
       /vate-url-sentinel/);
-    const entries = diagnosticZipEntries(buildDiagnosticBundle(repository, {
-      id, stages: Object.fromEntries(excerpts.map((message, index) => [`stage-${index}`, { status: "failed", message }]))
-    }));
+    const snapshot = {
+      id, stages: {
+        ...Object.fromEntries(excerpts.map((message, index) => [`stage-${index}`, { status: "failed", message }])),
+        intake: { status: "passed" }, review: { status: "failed" }, "live-test": { status: "blocked" }
+      },
+      validation: { gates: [
+        { id: "local-tests", status: "passed" },
+        { id: "private-customer-gate-sentinel", status: "failed" }
+      ] }
+    };
+    const entries = diagnosticZipEntries(buildDiagnosticBundle(repository, snapshot));
     assert.doesNotMatch([...entries.values()].join("\n"), /vate-url-sentinel/);
+    const validation = JSON.parse(entries.get("validation.json"));
+    assert.deepEqual(validation.stages.slice(-3), [
+      { name: "intake", status: "passed", message: "[Unclassified diagnostic content omitted]" },
+      { name: "review", status: "failed", message: "[Unclassified diagnostic content omitted]" },
+      { name: "live-test", status: "blocked", message: "[Unclassified diagnostic content omitted]" }
+    ]);
+    assert.equal(new Set(validation.gates.map(gate => gate.name)).size, 2);
+    for (const gate of validation.gates) { assert.match(gate.name, /^gate-[a-f0-9]{16}$/u); }
+    assert.doesNotMatch(entries.get("validation.json"), /private-customer-gate-sentinel/);
+    const repeated = diagnosticZipEntries(buildDiagnosticBundle(repository, snapshot));
+    assert.deepEqual(JSON.parse(repeated.get("validation.json")).gates, validation.gates);
     assert.equal(diagnosticText("A normal\nmultiline summary."), "[Unclassified diagnostic content omitted]");
   } finally {
     rmSync(repository, { recursive: true, force: true });

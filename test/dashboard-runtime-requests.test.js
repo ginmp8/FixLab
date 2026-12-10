@@ -240,6 +240,11 @@ test("authorization source identifiers are reviewable without exposing authoriza
 
 test("shell URL authorities retain credential checks across adjacent quoted segments", () => {
   const commands = [];
+  commands.push('node inspect.mjs --url="https://reviewer:space synthetic-private-value@example.invalid/path"');
+  commands.push("node inspect.mjs --url='https://reviewer:space synthetic-private-value@example.invalid/path'");
+  commands.push("https://reviewer:space synthetic-private-value@example.invalid/path");
+  commands.push('node inspect.mjs --url="https://review er:space synthetic-private-value@example.invalid/path"');
+  commands.push("https://review er:space synthetic-private-value@example.invalid/path");
   for (const quote of ['"', "'"]) {
     for (const suffix of [
       ":suffix@example.invalid",
@@ -265,7 +270,8 @@ test("shell URL authorities retain credential checks across adjacent quoted segm
   }
   for (const command of [
     'node inspect.mjs --url="https://example.invalid" --owner="support@example.invalid"',
-    'node inspect.mjs --url="https://example.invalid/path" --owner="support@example.invalid"'
+    'node inspect.mjs --url="https://example.invalid/path" --owner="support@example.invalid"',
+    "node inspect.mjs --url=https://example.invalid:443 --owner=support@example.invalid"
   ]) {
     assert.equal(safeRuntimeText(command), true);
     assert.equal(runtimePermissionPrompt({ kind: "shell", fullCommandText: command }).canApprove, true);

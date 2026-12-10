@@ -136,6 +136,8 @@ test("structured execution keeps compact diagnostics and redacted evidence", asy
             `console.log(${JSON.stringify('{"Acc\\u0065ssKey":"encoded-access-private-value"}')});`,
             `console.log(${JSON.stringify(JSON.stringify('{"Account\\u004bey":"encoded-nested-private-value"}'))});`,
             `console.log(${JSON.stringify("https://reviewer:url-tab-private-value\t@example.invalid")});`,
+            `console.log(${JSON.stringify('node inspect.mjs --url="https://reviewer:space url-space-private-value@example.invalid/path"')});`,
+            `console.log(${JSON.stringify("https://reviewer:space url-space-private-value@example.invalid/path")});`,
             `console.log(${JSON.stringify('{\n  "Account\\u004bey": "pretty-account-private-value"\n}')});`,
             `console.log(${JSON.stringify('{\n  "Acc\\u0065ssKey":\n    "split-access-private-value"\n}')});`,
             `console.log(${JSON.stringify("password=\nline-private-value")});`,
@@ -266,6 +268,7 @@ test("structured execution keeps compact diagnostics and redacted evidence", asy
     assert.doesNotMatch(stdoutEvidence, /quote-record-private|quote-prefix-private/u);
     assert.doesNotMatch(stdoutEvidence, /diff-separator-private/u);
     assert.doesNotMatch(stdoutEvidence, /single-key-private|single-diff-private|single-value-private/u);
+    assert.doesNotMatch(stdoutEvidence, /url-space-private-value/u);
     assert.match(stdoutEvidence, /Readable after single-quoted key discussion\./u);
     assert.doesNotMatch(stdoutEvidence, /stream-limit-private/u);
     assert.doesNotMatch(stdoutEvidence, /uri-key-private|uri-quote-prefix-private/u);
