@@ -190,7 +190,9 @@ Valid serialized strings are checked independently by the bounded JSON decoder;
 remaining command content is checked through that decoder before retention.
 Adjacent shell URL segments are checked for a continuing authority before a
 quoted prefix is treated as an independent serialized value. Quoted option
-suffixes remain part of that authority, without joining separate source fields
+segments retain their spaces while checking whether userinfo continues through
+an adjacent quote; ambiguous credential-bearing authorities are omitted as a unit.
+Suffixes remain part of that authority, without joining separate source fields
 or HTML links. Continuation results are cached per quote scope and share a
 bounded scan budget; an exhausted budget rejects or omits the candidate.
 Literal quotes inside actual userinfo remain protected. Candidate matching uses

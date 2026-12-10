@@ -813,6 +813,8 @@ test("security discovery omits credential-bearing ticket fields, comments and at
       "https://synthetic-private-value@example.test/path",
       "https://reviewer:space synthetic-private-value@example.invalid/path",
       '<a href="https://reviewer:space synthetic-private-value@example.invalid/path">Finding</a>',
+      `node inspect.mjs --url="https://reviewer:synthetic-private-value":'suffix withspace@example.invalid'`,
+      'node inspect.mjs --url="https://reviewer:space synthetic-private-value"@example.invalid/path',
       "https://reviewer:synthetic-private-value<span>@</span>example.invalid",
       'https://reviewer:synthetic-private-value<span class="text">@</span>example.invalid',
       'https://reviewer:synthetic-private-value<<span>span class="text">@</span>example.invalid',

@@ -97,17 +97,24 @@ function quotedUrlBoundary(value, candidate) {
   while (right < value.length && /\s/u.test(value[right])) { right++; }
   if (right === value.length) { return true; }
   if (value[right] === ">") { return value[left] === "="; }
-  return framed && (right > candidate.end || /[,;)\]}:=]/u.test(value[right]));
+  return (framed || shellArgumentQuote(value, candidate)) &&
+    (right > candidate.end || /[,;)\]}:=@]/u.test(value[right]));
 }
 
-function quotedAuthorityContinuation(value, scope, limit) {
+function shellArgumentQuote(value, scope) {
   let left = scope.index - 1;
   while (left >= 0 && /[ \t]/u.test(value[left])) { left--; }
   let start = left;
   while (start > 0 && /[\w-]/u.test(value[start - 1])) { start--; }
-  const shellArgument = value[left] === "=" &&
+  return (value[left] === "=" &&
     /^--?[A-Za-z][\w-]*$/u.test(value.slice(start, left)) &&
-    (start === 0 || /\s/u.test(value[start - 1]));
+    (start === 0 || /\s/u.test(value[start - 1]))) ||
+    (scope.index > 0 && /[ \t]/u.test(value[scope.index - 1]) &&
+      left >= 0 && !/[\r\n[({=:,]/u.test(value[left]));
+}
+
+function quotedAuthorityContinuation(value, scope, limit) {
+  const shellArgument = shellArgumentQuote(value, scope);
   let quote = "";
   let escaped = false;
   let scanned = 0;
@@ -116,7 +123,7 @@ function quotedAuthorityContinuation(value, scope, limit) {
     if (++scanned > limit) { return { limit: true }; }
     const character = value[index];
     if (/[\t\r\n]/u.test(character)) { continue; }
-    if (/[\/\s]/u.test(character) ||
+    if (character === "/" || (!quote && /\s/u.test(character)) ||
         (!quote && (/[<>;]/u.test(character) ||
           (!shellArgument && /[,()[\]{}]/u.test(character))))) { break; }
     if (character === "@" && (!quote || shellArgument)) {
@@ -172,6 +179,7 @@ export function credentialUrlSpans(value) {
     while (active.length && active.at(-1).end <= start) { active.pop(); }
     const scope = active.at(-1);
     let end = offsets.length;
+    let continuation = null;
     if (scope) {
       if (!continuations.has(scope)) {
         const continuation = quotedAuthorityContinuation(value, scope, continuationBudget);
@@ -179,7 +187,7 @@ export function credentialUrlSpans(value) {
         continuationBudget -= continuation.scanned;
         continuations.set(scope, continuation.end);
       }
-      const continuation = continuations.get(scope);
+      continuation = continuations.get(scope);
       // Only standalone serialized strings can be checked independently by the JSON decoder.
       if (scope.serialized && continuation === null) { continue; }
       const boundary = continuation ?? scope.end - 1;
@@ -193,6 +201,10 @@ export function credentialUrlSpans(value) {
       end = lower;
     }
     const candidate = normalized.slice(scheme.index, end);
+    if (continuation !== null && !/[/?#]/u.test(candidate.slice(scheme[0].length))) {
+      spans.push({ start, end: continuation });
+      continue;
+    }
     let length = candidate.match(/^https?:\/\/[^/\s]+@/iu)?.[0].length;
     if (!length) {
       const unquotedArgument = !scope && /(?:^|\s)--?[\w-]+=$/u.test(value.slice(0, start));
