@@ -5191,6 +5191,19 @@ test("opt-in diagnostic ZIPs retain redacted SDK excerpts and audit identity wit
       '<PRE class="example">\nunclosed-html-source-sentinel',
       'Summary </code>\nclosing-html-source-sentinel'
     ]) { input.onDiagnostic({ kind: "response", text }); }
+    for (const text of [
+      "Ran `node reconcile.mjs --tenant tenant-command-private-sentinel --record record-command-private-sentinel` successfully.",
+      "Ran node reconcile.mjs tenant-command-private-sentinel successfully.",
+      "python reconcile.py tenant-command-private-sentinel",
+      "npm test --tenant tenant-command-private-sentinel",
+      "dotnet test\n--filter record-command-private-sentinel",
+      "Run customtool tenant-command-private-sentinel",
+      "Result of `customtool tenant-command-private-sentinel`: succeeded.",
+      "./customtool tenant-command-private-sentinel",
+      "customtool --tenant\ntenant-command-private-sentinel"
+    ]) { input.onDiagnostic({ kind: "response", text }); }
+    input.onDiagnostic({ kind: "response", text: "npm test" });
+    input.onDiagnostic({ kind: "response", text: "Ordinary validation completed." });
     input.onDiagnostic({ kind: "response", text: JSON.stringify('{"cookies":[{"value":"encoded-cookie-payload-sentinel"}]}')
       .replaceAll("{", "\\u007b").replaceAll("}", "\\u007d")
       .replaceAll("[", "\\u005b").replaceAll("]", "\\u005d") });
@@ -5221,6 +5234,12 @@ test("opt-in diagnostic ZIPs retain redacted SDK excerpts and audit identity wit
     assert.equal(JSON.parse(entries.get("manifest.json")).jobId, state.job.id);
     assert.match(entries.get("events.jsonl"), /npm test/);
     assert.match(entries.get("events.jsonl"), /example\.js/);
+    assert.match(entries.get("events.jsonl"), /Ordinary validation completed\./u);
+    assert.ok(entries.get("events.jsonl").trim().split("\n").map(line => JSON.parse(line))
+      .some(event => event.kind === "response" && event.text === "npm test"));
+    assert.doesNotMatch(archive.toString(), /command-private-sentinel/u);
+    assert.doesNotMatch(readFileSync(join(repository, ".git", "fixlab", "diagnostics", `${state.job.id}.json`), "utf8"),
+      /command-private-sentinel/u);
     assert.doesNotMatch(archive.toString(), /synthetic-secret|private\.example|person@example|private-result-sentinel|source-sentinel|cookie-payload-sentinel/);
     assert.doesNotMatch(readFileSync(join(repository, ".git", "fixlab", "diagnostics", `${state.job.id}.json`), "utf8"),
       /source-sentinel|cookie-payload-sentinel/);

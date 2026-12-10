@@ -10,6 +10,11 @@ const privatePart = /auth|credential|secret|password|passwd|token|cookie|storage
 const sourceExtension = /\.(?:[cm]?[jt]sx?|cs|md|mdx|html|css|scss|fs|vb|go|rs|py|sh|ps1)$/i;
 export const AUDIT_NOTICE = "Actual native SDK tool events only, not assistant reasoning or a complete system audit. Command arguments, raw results, diffs, private paths and browser state are omitted. Historical path hints that are no longer safe are omitted without removing their events. At most four permitted source paths per event are retained. Requested edits are not confirmed changes; only SDK committed-edit metadata confirms file changes.";
 
+export function retainedAuditCommand(value) {
+  return typeof value === "string" && safeCommand.test(value) &&
+    safeRuntimeText(value, 120) && !privatePart.test(value) ? value : null;
+}
+
 function relativeSourcePath(value, repository) {
   if (typeof value !== "string" || value.length > 512 ||
       !safeRuntimeText(value, 512) || /[\u0000-\u001f*?]/u.test(value)) {
@@ -81,8 +86,7 @@ export function auditToolEvent(event, repository, protectedPaths = []) {
     status: completed ? data.success === true ? "succeeded" : data.success === false ? "failed" : "unverified" : "running",
     paths: paths(completed ? edited : requested, repository, protectedPaths),
     committedEdits: completed && edited.length > 0,
-    command: typeof args.command === "string" && safeCommand.test(args.command) &&
-      safeRuntimeText(args.command, 120) && !privatePart.test(args.command) ? args.command : null,
+    command: retainedAuditCommand(args.command),
     detailsOmitted: true
   };
 }
@@ -101,8 +105,7 @@ function validateAuditMetadata(value, repository) {
       !Array.isArray(value.paths) || value.paths.length > 4 ||
       value.paths.some((path) => typeof path !== "string" || relativeSourcePath(path, repository) !== path) ||
       typeof value.committedEdits !== "boolean" || (value.committedEdits && value.phase !== "completed") ||
-      !(value.command === null || (typeof value.command === "string" &&
-        safeCommand.test(value.command) && safeRuntimeText(value.command, 120) && !privatePart.test(value.command))) ||
+      !(value.command === null || retainedAuditCommand(value.command) !== null) ||
       value.detailsOmitted !== true) {
     throw new Error("Invalid or unsafe execution audit metadata; raw arguments and results are not accepted.");
   }

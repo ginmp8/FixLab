@@ -7,7 +7,7 @@ import {
 import { join } from "node:path";
 import { createCommandOutputRedactor } from "../bin/structured-command.js";
 import { setupPath } from "./repository-setup.js";
-import { retainedExecutionAudit } from "./execution-audit.js";
+import { retainedAuditCommand, retainedExecutionAudit } from "./execution-audit.js";
 import { safeRuntimeText } from "./runtime-requests.js";
 
 const maxBytes = 256 * 1024;
@@ -54,7 +54,15 @@ export function diagnosticText(value) {
     redactor.write(/^(?: {4}| {0,3}\t)/u.test(markdown) ? "[Code block omitted]" : line);
   }
   redactor.finish();
-  const cleaned = lines.join("\n")
+  const excerpt = lines.join("\n");
+  if (!retainedAuditCommand(excerpt) && (
+      /`|(?:^|\s)--?[a-z][a-z0-9-]*(?:[=\s]|$)|(?:^|\s)(?:\.{1,2}[\\/]|[a-z]:[\\/]|\/[a-z])/iu.test(excerpt) ||
+      /\b(?:ran|run|running|executed?|executing|invoked?|invoking|command|shell)\b/iu.test(excerpt) ||
+      /\b(?:node|npm|npx|pnpm|yarn|dotnet|python[\d.]*|pip[\d.]*|pwsh|powershell|cmd|bash|sh|curl|wget|git|gh|az|docker|kubectl)\s+\S/iu.test(excerpt) ||
+      /\b[\w.-]+\.(?:[cm]?js|py|ps1|sh|bat|cmd|exe)(?:\s|$)/iu.test(excerpt))) {
+    return "[Command-bearing content omitted]";
+  }
+  const cleaned = excerpt
     .replace(/(?:[{}]|\[(?=\s*(?:[{"'0-9]|true\b|false\b|null\b))|\b(?:cookies|origins|localStorage|sessionStorage|storageState)\s*["']?\s*:)[\s\S]*$/iu,
       "[Structured or private-state content omitted]")
     .replace(/```[\s\S]*?(?:```|$)/gu, "[Code block omitted]")

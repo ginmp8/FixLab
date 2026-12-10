@@ -106,6 +106,11 @@ with ASCII tabs or line breaks, including split schemes and previously omitted
 URL prefixes, rather than retaining potentially private URL continuations.
 Excerpts containing HTML `pre` or `code` tags are also omitted in full, including
 inline, attributed, mixed-case, closing-only and unclosed code blocks.
+After code-block filtering, command-bearing prose, inline code, options and
+invocation-like excerpts are conservatively omitted in full. Only complete
+commands accepted by the execution-audit allowlist can bypass this omission;
+credential filtering still applies. This intentionally loses surrounding prose
+rather than exporting private positional or named command arguments.
 Dashboard readiness also permits
 configured draft code work with pending live sign-in without selecting
 unverified/deferred local checks; ready publication and explicit live modes stay
