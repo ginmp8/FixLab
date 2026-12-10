@@ -182,8 +182,11 @@ private prefix before a later line supplies the final `@`.
 Normal and oversized fragments share the same URL continuation tracker. Incomplete URL candidates
 retain at most 16 lines and 64 KiB; exceeding either budget explicitly omits the
 unreviewable continuation through its URI delimiter instead of leaking a tail.
-Ordinary URLs and subsequent diagnostics remain readable. Private-key blocks
-remain redacted until their own stream's end marker; a marker on the other stream
+Ordinary URLs and subsequent diagnostics remain readable.
+Completed root URLs are validated independently at end of stream so subsequent
+diagnostics and structured test counts do not turn a valid address into an
+omitted invalid aggregate. Confirmed credential spans remain redacted.
+Private-key blocks remain redacted until their own stream's end marker; a marker on the other stream
 cannot release their contents. Raw ticket result/activity parsing precedes
 diagnostic redaction, and result frames are never forwarded.
 URL userinfo classification and command redaction share individual candidate
@@ -198,8 +201,12 @@ text is conservatively rejected rather than assuming it contains separate values
 Valid serialized strings are checked independently by the bounded JSON decoder;
 remaining command content is checked through that decoder before retention.
 Adjacent shell URL segments are checked for a continuing authority before a
-quoted prefix is treated as an independent serialized value. Quoted option
-segments retain their spaces while checking whether userinfo continues through
+quoted prefix is treated as an independent serialized value.
+Shell URL arguments additionally apply POSIX quote, escape and line-continuation
+rules before URL normalization. That argument-local pass maps matches back to
+original offsets and merges overlapping spans; single-quoted backslashes and
+separate source fields keep their literal boundaries.
+Quoted option segments retain their spaces while checking whether userinfo continues through
 an adjacent quote; ambiguous credential-bearing authorities are omitted as a unit.
 Suffixes remain part of that authority, without joining separate source fields
 or HTML links. Continuation results are cached per quote scope and share a

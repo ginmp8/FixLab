@@ -140,9 +140,62 @@ function quotedAuthorityContinuation(value, scope, limit) {
   return { end, scanned };
 }
 
-export function credentialUrlSpans(value) {
+function shellEscapedUrlSpans(value) {
+  if (!value.includes("\\")) { return []; }
+  const spans = [];
+  let characters = [];
+  let offsets = [];
+  let quote = "";
+  let escaped = false;
+  const finishArgument = () => {
+    if (!escaped) { return true; }
+    const argument = characters.join("");
+    const prefix = argument.match(/^[^=\s"'()[\]{},;<>|&]+=/u)?.[0].length ?? 0;
+    const url = argument.slice(prefix);
+    if (!/^h[\t\r\n]*t[\t\r\n]*t[\t\r\n]*p(?:[\t\r\n]*s)?[\t\r\n]*:/iu.test(url)) { return true; }
+    const candidates = credentialUrlSpans(url, false);
+    if (candidates === null) { return false; }
+    for (const candidate of candidates) {
+      spans.push({ start: offsets[prefix + candidate.start], end: offsets[prefix + candidate.end - 1] + 1 });
+    }
+    return true;
+  };
+  for (let index = 0; index <= value.length; index++) {
+    const character = value[index];
+    if (index === value.length || (!quote && /[\s|&;()<>]/u.test(character))) {
+      if (!finishArgument()) { return null; }
+      characters = [];
+      offsets = [];
+      escaped = false;
+      continue;
+    }
+    if (character === "\\" && quote !== "'") {
+      const next = value[index + 1];
+      if (next === "\n" || (next === "\r" && value[index + 2] === "\n")) {
+        escaped = true;
+        index += next === "\r" ? 2 : 1;
+        continue;
+      }
+      if (next !== undefined && (!quote || /[$`"\\]/u.test(next))) {
+        escaped = true;
+        characters.push(next);
+        offsets.push(++index);
+        continue;
+      }
+    }
+    if (character === quote) { quote = ""; continue; }
+    if (!quote && (character === '"' || character === "'")) { quote = character; continue; }
+    characters.push(character);
+    offsets.push(index);
+  }
+  return spans;
+}
+
+export function credentialUrlSpans(value, decodeShellEscapes = true) {
+  const escapedSpans = decodeShellEscapes ? shellEscapedUrlSpans(value) : [];
+  if (escapedSpans === null) { return null; }
   if (!/h[\t\r\n]*t[\t\r\n]*t[\t\r\n]*p(?:[\t\r\n]*s)?[\t\r\n]*:/iu.test(value)) {
-    return [];
+    return escapedSpans;
   }
   const offsets = [];
   const characters = [];
@@ -166,7 +219,7 @@ export function credentialUrlSpans(value) {
     }
   }
   scopes.sort((a, b) => a.index - b.index);
-  const spans = [];
+  const spans = escapedSpans;
   const active = [];
   const continuations = new Map();
   let continuationBudget = 16 * value.length;
@@ -227,7 +280,13 @@ export function credentialUrlSpans(value) {
     }
     if (length) { spans.push({ start, end: offsets[scheme.index + length - 1] + 1 }); }
   }
-  return spans;
+  const merged = [];
+  for (const span of spans.sort((a, b) => a.start - b.start)) {
+    const previous = merged.at(-1);
+    if (previous && span.start <= previous.end) { previous.end = Math.max(previous.end, span.end); }
+    else { merged.push(span); }
+  }
+  return merged;
 }
 
 export function hasCredentialUrl(value) {

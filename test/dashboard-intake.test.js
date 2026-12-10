@@ -822,6 +822,8 @@ test("security discovery omits credential-bearing ticket fields, comments and at
       "https:/reviewer:synthetic-private-value@example.invalid/path",
       "https:reviewer:synthetic-private-value@example.invalid/path",
       "https://reviewer:first@\nsynthetic-private-value@example.invalid/path",
+      String.raw`node inspect.mjs --url=https://reviewer:synthetic-private-value\@example.invalid/path`,
+      'node inspect.mjs --url="https://reviewer:synthetic-private-\\\nvalue@example.invalid/path"',
       "https://reviewer:synthetic-private-value<span>@</span>example.invalid",
       'https://reviewer:synthetic-private-value<span class="text">@</span>example.invalid',
       'https://reviewer:synthetic-private-value<<span>span class="text">@</span>example.invalid',

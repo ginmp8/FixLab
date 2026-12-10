@@ -151,6 +151,10 @@ test("structured execution keeps compact diagnostics and redacted evidence", asy
             `console.log(${JSON.stringify("https:/reviewer:url-delimiter-private@example.invalid/path")});`,
             `console.log(${JSON.stringify("https:reviewer:url-delimiter-private@example.invalid/path")});`,
             `console.log(${JSON.stringify("https://reviewer:first@\nstream-multi-at-private@example.invalid/path")});`,
+            `console.log(${JSON.stringify(String.raw`node inspect.mjs --url=https://reviewer:shell-escaped-private\@example.invalid/path`)});`,
+            `console.log(${JSON.stringify(String.raw`node inspect.mjs --url=h\ttps://reviewer:shell-escaped-private@example.invalid/path`)});`,
+            `console.log(${JSON.stringify('node inspect.mjs --url="https://reviewer:shell-continuation-private\\\nsuffix@example.invalid/path"')});`,
+            `console.log(${JSON.stringify("node inspect.mjs ht\\\ntps://reviewer:shell-scheme-private@example.invalid/path")});`,
             `console.log(${JSON.stringify('{\n  "Account\\u004bey": "pretty-account-private-value"\n}')});`,
             `console.log(${JSON.stringify('{\n  "Acc\\u0065ssKey":\n    "split-access-private-value"\n}')});`,
             `console.log(${JSON.stringify("password=\nline-private-value")});`,
@@ -286,6 +290,7 @@ test("structured execution keeps compact diagnostics and redacted evidence", asy
     assert.doesNotMatch(stdoutEvidence, /url-boundary-private-value/u);
     assert.doesNotMatch(stdoutEvidence, /stream-url-private-value/u);
     assert.doesNotMatch(stdoutEvidence, /url-delimiter-private|stream-multi-at-private/u);
+    assert.doesNotMatch(stdoutEvidence, /shell-escaped-private|shell-continuation-private|shell-scheme-private/u);
     assert.match(stdoutEvidence, /Readable after single-quoted key discussion\./u);
     assert.doesNotMatch(stdoutEvidence, /stream-limit-private/u);
     assert.doesNotMatch(stdoutEvidence, /uri-key-private|uri-quote-prefix-private/u);
@@ -307,6 +312,25 @@ test("structured execution keeps compact diagnostics and redacted evidence", asy
   } finally {
     rmSync(repository, { recursive: true, force: true });
   }
+});
+
+test("a complete root URL preserves following diagnostics and structured test counts", async () => {
+  const repository = createRepository();
+  const output = capture();
+  try {
+    const status = await executeStructuredCommand({
+      repository, cwd: repository, stage: "validation", reuse: false,
+      timeoutSeconds: 5, command: process.execPath,
+      commandArgs: ["-e", "console.log('http://localhost:3000');console.log('error TSROOT: expected fixture failure');console.log('Tests: 1 failed, 2 passed, 3 total');process.exitCode=1;"]
+    }, { stdout: output.stream, stderr: output.stream });
+    assert.equal(status, 1);
+    assert.match(output.text(), /error TSROOT/u);
+    assert.match(output.text(), /Tests: 2 passed, 1 failed, 0 cancelled, 0 skipped, 3 total/u);
+    const evidenceDirectory = output.text().match(/^Evidence: (.+)$/mu)[1];
+    const evidence = readFileSync(join(evidenceDirectory, "stdout.log"), "utf8");
+    assert.match(evidence, /http:\/\/localhost:3000\nerror TSROOT/u);
+    assert.match(evidence, /Tests: 1 failed, 2 passed, 3 total/u);
+  } finally { rmSync(repository, { recursive: true, force: true }); }
 });
 
 test("oversized lines remain bounded and never expose partial credentials", async () => {

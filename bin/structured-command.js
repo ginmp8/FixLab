@@ -168,15 +168,14 @@ function createUrlContinuationTracker() {
   return {
     write(text) {
       for (const character of text) {
-        if (/[\t\r\n]/u.test(character)) { continue; }
+        if (/[\\\t\r\n]/u.test(character)) { continue; }
+        suffix = `${suffix}${character}`.slice(-8);
+        if (/https?:$/iu.test(suffix)) { phase = "slashes"; suffix = ""; continue; }
         if (phase === "slashes" && /[\\/]/u.test(character)) { continue; }
         if (phase) {
-          if (!/[\\/?#]/u.test(character)) { phase = "authority"; continue; }
+          if (!/[/?#]/u.test(character)) { phase = "authority"; continue; }
           phase = "";
-          suffix = "";
         }
-        suffix = `${suffix}${character}`.slice(-8);
-        if (/https?:$/iu.test(suffix)) { phase = "slashes"; suffix = ""; }
       }
     },
     get inAuthority() { return phase === "authority"; },
@@ -209,9 +208,7 @@ export function createCommandOutputRedactor(onLine) {
   let urlCharacters = 0;
   let discardedUrl = false;
   const urlTracker = createUrlContinuationTracker();
-  const normalized = value => value.replace(/[\t\r\n]/gu, "");
-  const possibleUrl = value => /https?:[\\/]*[^\\/?#]*$/iu.test(value) ||
-    /(?:^|[^a-z0-9])(?:h|ht|htt|https?)$/iu.test(value);
+  const normalized = value => value.replace(/\\\r?\n/gu, "").replace(/[\t\r\n]/gu, "");
 
   const retainFollowing = (line, newline = true) => {
     const sanitized = sanitize(line);
@@ -373,13 +370,12 @@ export function createCommandOutputRedactor(onLine) {
       urlTracker.write(line);
       if (discardedUrl) {
         discardedUrl = urlTracker.pending;
-        if (!resumedAuthority || !/^[\\/?#]/u.test(line.trimStart())) {
+        if (!resumedAuthority || !/^[/?#]/u.test(line.trimStart())) {
           emit(line, newline, "[Unreviewable credential URL omitted]", true);
           return;
         }
       }
-      const candidate = normalized([...urlLines.map(entry => entry.line), line].join("\n"));
-      if (urlLines.length || possibleUrl(candidate)) {
+      if (urlLines.length || urlTracker.pending) {
         if (urlLines.length >= 16 || urlCharacters + line.length > MAX_LINE_CHARACTERS) {
           flush(true);
           emit(line, newline, "[Unreviewable credential URL omitted]", true);
@@ -388,17 +384,21 @@ export function createCommandOutputRedactor(onLine) {
         }
         urlLines.push({ line, newline });
         urlCharacters += line.length;
-        if (!possibleUrl(candidate)) { flush(false); }
+        if (!urlTracker.pending) { flush(false); }
       } else { emit(line, newline); }
     },
     finish() {
       const candidate = normalized(urlLines.map(entry => entry.line).join("\n"));
-      const url = candidate.match(/https?:[\\/]*[^\\/?#]*$/iu)?.[0];
+      const url = candidate.match(/https?:[\\/]*[^/?#]*$/iu)?.[0];
       let omitted = false;
       if (url) {
         try { new URL(url); } catch (error) {
           if (!(error instanceof TypeError)) { throw error; }
-          omitted = true;
+          const firstUrl = normalized(urlLines[0].line).match(/https?:[\\/]*[^/?#]*$/iu)?.[0];
+          try { new URL(firstUrl ?? ""); } catch (firstError) {
+            if (!(firstError instanceof TypeError)) { throw firstError; }
+            omitted = true;
+          }
         }
       }
       if (urlLines.length) { flush(omitted); }
