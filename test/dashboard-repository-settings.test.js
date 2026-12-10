@@ -96,6 +96,52 @@ test("repository settings preserve undisplayed configuration and never expose en
   }
 });
 
+test("fresh-checkout settings separate the sync base from the PR target without fetching or cleaning files", () => {
+  const repository = fixture();
+  try {
+    writeFileSync(join(repository, "notes.txt"), "preserve existing files");
+    const reviewed = plan(repository, { targetBranch: "main",
+      freshJobCheckout: true, syncRemote: "upstream", syncBaseBranch: "release/next" });
+    assert.deepEqual(reviewed.profile.worktreeSetup, {
+      mode: "isolated", remote: "upstream", baseBranch: "release/next"
+    });
+    assert.equal(reviewed.profile.pullRequests.defaultTargetBranch, "main");
+    assert.equal(existsSync(join(repository, SETUP_PROFILE_PATH)), false);
+    applyRepositorySettings(reviewed, "synthetic-settings-owner");
+    const inspected = inspectRepositorySettings(repository);
+    assert.equal(inspected.values.freshJobCheckout, true);
+    assert.equal(inspected.values.syncRemote, "upstream");
+    assert.equal(inspected.values.syncBaseBranch, "release/next");
+    assert.equal(readFileSync(join(repository, "notes.txt"), "utf8"), "preserve existing files");
+    assert.equal(existsSync(join(repository, ".git", "FETCH_HEAD")), false);
+    const disabled = plan(repository, { freshJobCheckout: false }, false);
+    assert.equal(disabled.profile.worktreeSetup.mode, "isolated");
+    assert.equal(disabled.profile.worktreeSetup.baseBranch, undefined);
+  } finally { rmSync(repository, { recursive: true, force: true }); }
+});
+
+test("existing shared and legacy profiles are not silently opted in to fresh isolated checkouts", () => {
+  const repository = fixture();
+  try {
+    mkdirSync(join(repository, ".github", "fixlab"), { recursive: true });
+    const path = join(repository, SETUP_PROFILE_PATH);
+    for (const setup of [undefined, { mode: "isolated", files: [] },
+      { mode: "shared", remote: "upstream", baseBranch: "develop", autoStash: true, files: [] }]) {
+      writeFileSync(path, JSON.stringify({ worktreeSetup: setup }));
+      assert.equal(inspectRepositorySettings(repository).values.freshJobCheckout, false);
+      const preview = plan(repository, {}, false);
+      assert.deepEqual(preview.profile.worktreeSetup, setup);
+    }
+    for (const invalid of [
+      { syncRemote: "--upload-pack=invalid" }, { syncRemote: "https://example.test/repo" },
+      { syncBaseBranch: "main.lock" }, { syncBaseBranch: "-invalid" }, { syncBaseBranch: "../outside" }
+    ]) {
+      assert.throws(() => plan(repository, { freshJobCheckout: true, ...invalid }, false),
+        /safe Git remote name and valid sync base branch/u);
+    }
+  } finally { rmSync(repository, { recursive: true, force: true }); }
+});
+
 test("DEV API setup enables persistent real UI access without job permissions or read-only defaults", () => {
   const repository = fixture();
   try {
@@ -160,6 +206,42 @@ test("repository settings reject stale plans and never replace an active executo
   } finally {
     rmSync(repository, { recursive: true, force: true });
   }
+});
+
+test("staged browser commands are reviewed, preserved and removable without replacing existing gates", () => {
+  const repository = fixture();
+  try {
+    applyRepositorySettings(plan(repository), "synthetic-settings-owner");
+    const path = join(repository, SETUP_PROFILE_PATH);
+    const profile = JSON.parse(readFileSync(path, "utf8"));
+    profile.validation.gates = [{ id: "existing-check", command: "node", args: ["check.mjs"],
+      workingDirectory: ".", timeoutSeconds: 30 }];
+    writeFileSync(path, JSON.stringify(profile));
+    writeFileSync(join(repository, "package.json"), JSON.stringify({ scripts: {
+      "test:synthetic": "playwright test synthetic.spec.mjs",
+      "test:business": "playwright test business-write.spec.mjs"
+    } }));
+    const options = { stagedLiveTests: true, syntheticTestScript: "test:synthetic",
+      businessWriteTestScript: "test:business" };
+    const preview = plan(repository, options, false);
+    assert.deepEqual(preview.profile.browserAutomation.validationPhases, {
+      syntheticScript: "test:synthetic", businessWriteScript: "test:business"
+    });
+    assert.deepEqual(preview.profile.validation.gates, profile.validation.gates);
+    assert.equal(preview.profile.browserAutomation.dataSafety.devWrite, undefined,
+      "Configuring phases must never silently grant write access");
+    applyRepositorySettings(preview, "synthetic-settings-owner");
+    assert.equal(inspectRepositorySettings(repository).values.stagedLiveTests, true);
+    assert.deepEqual(plan(repository, {}, false).profile.browserAutomation.validationPhases,
+      preview.profile.browserAutomation.validationPhases);
+    assert.throws(() => plan(repository, { ...options, syntheticTestScript: "missing" }, false),
+      /Define both reviewed npm scripts/);
+    assert.throws(() => plan(repository, { ...options, businessWriteTestScript: "test:synthetic" }, false),
+      /distinct/);
+    const disabled = plan(repository, { stagedLiveTests: false }, false);
+    assert.equal(disabled.profile.browserAutomation.validationPhases, undefined);
+    assert.deepEqual(disabled.profile.validation.gates, profile.validation.gates);
+  } finally { rmSync(repository, { recursive: true, force: true }); }
 });
 
 test("API-only repository settings never add a frontend or browser and retain backend safety", () => {

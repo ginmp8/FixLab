@@ -8,8 +8,10 @@ export function validateToolApprovalMode(value = "ask") {
   }
   return value;
 }
-const secret = /bearer\s|(?:password|passwd|secret|token|cookie|api[_-]?key)\s*["':=]|(?:gh[pousr]_|github_pat_|eyJ)[A-Za-z0-9_-]{16,}|https?:\/\/[^/\s]+:[^/\s]+@|[?&](?:sig|code|key|access_token|client_secret)=|-----BEGIN [A-Z ]*PRIVATE KEY-----/i;
+const secret = /bearer\s|(?:password|passwd|secret|token|cookie|api[_-]?key)\s*["':=]|(?:account[-_ \t]?key|access[-_ \t]?key)\s*["']?\s*[:=]|(?:gh[pousr]_|github_pat_|eyJ)[A-Za-z0-9_-]{16,}|[?&](?:sig|code|key|access_token|client_secret)=|-----BEGIN [A-Z ]*PRIVATE KEY-----/i;
 const credentialAssignment = /(?<![\w-])([\w-]+)(?:\s+header)?(?:(?:\\*["'])?\s*(?:\]\s*)?[:=]|\s+is\s+\S)/gi;
+const booleanSourceAssignment = /(?<=\bbool[ \t]+)[A-Za-z_]\w*[ \t]*=[ \t]*(?:true|false)[ \t]*;/g;
+const jestFunctionSourceAssignment = /(?<![\w-])[A-Za-z_]\w*Authorization\w*[ \t]*:[ \t]*jest\.fn\([ \t]*\)(?=[ \t\r\n]*[,}])/g;
 const authorizationHeaderSetter = /\.\s*(?:set|append|setRequestHeader)\s*\(\s*\\*["']authorization\\*["']\s*,/i;
 const basicCredential = /\bbasic\s+([A-Za-z0-9+/]+={0,2})(?![A-Za-z0-9+/=])/gi;
 const credentialQuestion = /\b(?:password|passphrase|passwd|passcode|credential|authorization(?:\s+header)?|verification\s+code|one[ -]time\s+(?:code|password)|(?:MFA|2FA|security|recovery|backup)\s+code|OTP|TOTP|PIN|(?:access|refresh|id|session|authentication)\s*[_-]?\s*token|API\s*[_-]?\s*key|private\s*[_-]?\s*key|client\s*[_-]?\s*secret|cookie|secret)s?\b/i;
@@ -25,12 +27,28 @@ const permissionBlockReasons = {
   "control-characters": "The details contain unsupported control characters. Use an existing reviewed runner/helper; do not encode or repackage this operation."
 };
 
+export const NATIVE_RUNTIME_REVIEW_GUIDANCE =
+  "Native runtime review is available through the live permission and user-question bridges for this executor. " +
+  "Dashboard canReviewPermissions is only a pending legacy folder-review indicator; false or an empty request list " +
+  "does not mean these bridges are unavailable. Await outstanding tools and re-read the same instance/job/request " +
+  "before treating a permission snapshot as a blocker. Respect every earlier denial: never retry, reconstruct, " +
+  "split or repackage its operation, recover hidden details, or infer approval from existing file trust. " +
+  "Continue independent authorized work. If a materially different safe proposal needs an owner decision, " +
+  "present its purpose, exact scope and remaining restrictions through the live user-question tool before ending " +
+  "the stage merely because no review is pending. This is a non-executing proposal, not a permission grant. " +
+  "A question answer never supplies a native permission decision, and Allow all never answers a question. " +
+  "Neither supersedes an earlier denial or bypasses managed policy, sign-in or business-write controls. " +
+  "Use the existing identity-bound source-edit " +
+  "review flow when offered; do not invent a replacement approval. If no safe proposal exists or the owner " +
+  "declines it, report the exact blocker without repeating the request.";
+
 const SAFE_RECOVERY_GUIDANCE =
   "Do not replay, encode, conceal, split or repackage the rejected operation to evade review. " +
   "Reuse existing reviewed repository-owned tests, configured runner commands and authentication helpers. " +
   "Do not create or modify credential-handling code as a workaround. Keep completed evidence and existing failures. " +
   "Human sign-in, managed policy and normal permissions remain required. This grants no new file access, " +
-  "external writes or publication. If a safe prerequisite is unavailable, explain the exact blocker and stop that stage.";
+  "external writes or publication. If a safe prerequisite is unavailable, explain the exact blocker. " +
+  NATIVE_RUNTIME_REVIEW_GUIDANCE;
 
 export const PERMISSION_RECOVERY_GUIDANCE =
   "The user denied this exact operation and requested safe recovery of the blocked stage. " +
@@ -40,10 +58,303 @@ export const AUTOMATIC_PERMISSION_RECOVERY_GUIDANCE =
   "FixLab rejected an unreviewable operation and requested one safe recovery for this executor. " +
   SAFE_RECOVERY_GUIDANCE;
 
+function* quotedTextTokens(value, quote = '"', decode = false) {
+  const token = quote === '"' ? /"(?:\\.|[^"\\])*"/uy : /'(?:\\.|[^'\\])*'/uy;
+  let scanned = 0;
+  let cursor = 0;
+  while ((cursor = value.indexOf(quote, cursor)) >= 0) {
+    token.lastIndex = cursor;
+    const text = token.exec(value)?.[0];
+    scanned += text?.length ?? value.length - cursor;
+    if (scanned > 16 * value.length) { yield { limit: true }; return; }
+    if (!text) { cursor++; continue; }
+    let decoded;
+    if (decode) {
+      try {
+        decoded = JSON.parse(text);
+      } catch (error) {
+        if (!(error instanceof SyntaxError)) { throw error; }
+        cursor++;
+        continue;
+      }
+    }
+    const end = cursor + text.length;
+    yield { index: cursor, end, text, decoded };
+    // The closing quote may also open a real key after an ambiguous prose/diff quote.
+    cursor = end - 1;
+  }
+}
+
+export function* validJsonStringTokens(value) {
+  yield* quotedTextTokens(value, '"', true);
+}
+
+function quotedUrlBoundary(value, candidate) {
+  let left = candidate.index - 1;
+  while (left >= 0 && /[ \t]/u.test(value[left])) { left--; }
+  const framed = left < 0 || /[\r\n[({=:,]/u.test(value[left]);
+  let right = candidate.end;
+  while (right < value.length && /\s/u.test(value[right])) { right++; }
+  if (right === value.length) { return true; }
+  if (value[right] === ">") { return value[left] === "="; }
+  return (framed || shellArgumentQuote(value, candidate)) &&
+    (right > candidate.end || /[,;)\]}:=@]/u.test(value[right]));
+}
+
+function shellArgumentQuote(value, scope) {
+  let left = scope.index - 1;
+  while (left >= 0 && /[ \t]/u.test(value[left])) { left--; }
+  let start = left;
+  while (start > 0 && /[\w-]/u.test(value[start - 1])) { start--; }
+  return (value[left] === "=" &&
+    /^--?[A-Za-z][\w-]*$/u.test(value.slice(start, left)) &&
+    (start === 0 || /\s/u.test(value[start - 1]))) ||
+    (scope.index > 0 && /[ \t]/u.test(value[scope.index - 1]) &&
+      left >= 0 && !/[\r\n[({=:,]/u.test(value[left]));
+}
+
+function quotedAuthorityContinuation(value, scope, limit) {
+  const shellArgument = shellArgumentQuote(value, scope);
+  let quote = "";
+  let escaped = false;
+  let scanned = 0;
+  let end = null;
+  for (let index = scope.end; index < value.length; index++) {
+    if (++scanned > limit) { return { limit: true }; }
+    const character = value[index];
+    if (/[\t\r\n]/u.test(character)) { continue; }
+    if (/[\\/]/u.test(character) || (!quote && /\s/u.test(character)) ||
+        (!quote && (/[<>;]/u.test(character) ||
+          (!shellArgument && /[,()[\]{}]/u.test(character))))) { break; }
+    if (character === "@" && (!quote || shellArgument)) {
+      end = index + 1;
+    }
+    if (escaped) { escaped = false; continue; }
+    if (character === "\\") { escaped = true; continue; }
+    if (quote) {
+      if (character === quote) { quote = ""; }
+    } else if (character === '"' || character === "'") {
+      quote = character;
+    }
+  }
+  return { end, scanned };
+}
+
+function shellEscapedUrlSpans(value) {
+  if (!value.includes("\\")) { return []; }
+  const spans = [];
+  let characters = [];
+  let offsets = [];
+  let quote = "";
+  let escaped = false;
+  const finishArgument = () => {
+    if (!escaped) { return true; }
+    const argument = characters.join("");
+    const prefix = argument.match(/^[^=\s"'()[\]{},;<>|&]+=/u)?.[0].length ?? 0;
+    const url = argument.slice(prefix);
+    if (!/^h[\t\r\n]*t[\t\r\n]*t[\t\r\n]*p(?:[\t\r\n]*s)?[\t\r\n]*:/iu.test(url)) { return true; }
+    const candidates = credentialUrlSpans(url, false);
+    if (candidates === null) { return false; }
+    for (const candidate of candidates) {
+      spans.push({ start: offsets[prefix + candidate.start], end: offsets[prefix + candidate.end - 1] + 1 });
+    }
+    return true;
+  };
+  for (let index = 0; index <= value.length; index++) {
+    const character = value[index];
+    if (index === value.length || (!quote && /[\s|&;()<>]/u.test(character))) {
+      if (!finishArgument()) { return null; }
+      characters = [];
+      offsets = [];
+      escaped = false;
+      continue;
+    }
+    if (character === "\\" && quote !== "'") {
+      const next = value[index + 1];
+      if (next === "\n" || (next === "\r" && value[index + 2] === "\n")) {
+        escaped = true;
+        index += next === "\r" ? 2 : 1;
+        continue;
+      }
+      if (next !== undefined && (!quote || /[$`"\\]/u.test(next))) {
+        escaped = true;
+        characters.push(next);
+        offsets.push(++index);
+        continue;
+      }
+    }
+    if (character === quote) { quote = ""; continue; }
+    if (!quote && (character === '"' || character === "'")) { quote = character; continue; }
+    characters.push(character);
+    offsets.push(index);
+  }
+  return spans;
+}
+
+export function credentialUrlSpans(value, decodeShellEscapes = true) {
+  const escapedSpans = decodeShellEscapes ? shellEscapedUrlSpans(value) : [];
+  if (escapedSpans === null) { return null; }
+  if (!/h[\t\r\n]*t[\t\r\n]*t[\t\r\n]*p(?:[\t\r\n]*s)?[\t\r\n]*:/iu.test(value)) {
+    return escapedSpans;
+  }
+  const offsets = [];
+  const characters = [];
+  for (let index = 0; index < value.length; index++) {
+    if (/[\t\r\n]/u.test(value[index])) { continue; }
+    offsets.push(index);
+    characters.push(value[index] === "\\" ? "/" : value[index]);
+  }
+  const normalized = characters.join("");
+  const scopes = [];
+  for (const quote of ['"', "'"]) {
+    for (const candidate of quotedTextTokens(value, quote)) {
+      if (candidate.limit) { return null; }
+      if (!quotedUrlBoundary(value, candidate)) { continue; }
+      let serialized = false;
+      if (quote === '"') {
+        try { JSON.parse(candidate.text); serialized = true; }
+        catch (error) { if (!(error instanceof SyntaxError)) { throw error; } }
+      }
+      scopes.push({ ...candidate, serialized });
+    }
+  }
+  scopes.sort((a, b) => a.index - b.index);
+  const spans = escapedSpans;
+  const active = [];
+  const continuations = new Map();
+  let continuationBudget = 16 * value.length;
+  let cursor = 0;
+  for (const scheme of normalized.matchAll(/https?:\/*/giu)) {
+    const start = offsets[scheme.index];
+    while (cursor < scopes.length && scopes[cursor].index < start) {
+      active.push(scopes[cursor++]);
+    }
+    while (active.length && active.at(-1).end <= start) { active.pop(); }
+    const scope = active.at(-1);
+    let end = offsets.length;
+    let continuation = null;
+    if (scope) {
+      if (!continuations.has(scope)) {
+        const continuation = quotedAuthorityContinuation(value, scope, continuationBudget);
+        if (continuation.limit) { return null; }
+        continuationBudget -= continuation.scanned;
+        continuations.set(scope, continuation.end);
+      }
+      continuation = continuations.get(scope);
+      // Only standalone serialized strings can be checked independently by the JSON decoder.
+      if (scope.serialized && continuation === null) { continue; }
+      const boundary = continuation ?? scope.end - 1;
+      let lower = scheme.index;
+      let upper = end;
+      while (lower < upper) {
+        const middle = Math.floor((lower + upper) / 2);
+        if (offsets[middle] < boundary) { lower = middle + 1; }
+        else { upper = middle; }
+      }
+      end = lower;
+    }
+    const candidate = normalized.slice(scheme.index, end);
+    if (continuation !== null && !/[/?#]/u.test(candidate.slice(scheme[0].length))) {
+      spans.push({ start, end: continuation });
+      continue;
+    }
+    let length = candidate.match(/^https?:\/*[^/?#\s]+@/iu)?.[0].length;
+    if (!length) {
+      const unquotedArgument = !scope && /(?:^|\s)--?[\w-]+=$/u.test(value.slice(0, start));
+      const bounded = unquotedArgument ? candidate.split(/\s+(?=--?[A-Za-z])/u, 1)[0] : candidate;
+      const authority = bounded.match(/^https?:\/*([^/?#]*)/iu)?.[1] ?? "";
+      const separator = authority.lastIndexOf("@");
+      const userinfo = authority.slice(0, separator);
+      const host = authority.slice(separator + 1).match(/^\S+/u)?.[0];
+      const spaced = separator >= 0 && host
+        ? `${scheme[0]}${userinfo}@${host}` : null;
+      if (spaced) {
+        try {
+          const parsed = new URL(spaced);
+          if (parsed.username || parsed.password) { length = spaced.lastIndexOf("@") + 1; }
+        } catch (error) {
+          if (!(error instanceof TypeError)) { throw error; }
+          return null;
+        }
+      }
+    }
+    if (length) { spans.push({ start, end: offsets[scheme.index + length - 1] + 1 }); }
+  }
+  const merged = [];
+  for (const span of spans.sort((a, b) => a.start - b.start)) {
+    const previous = merged.at(-1);
+    if (previous && span.start <= previous.end) { previous.end = Math.max(previous.end, span.end); }
+    else { merged.push(span); }
+  }
+  return merged;
+}
+
+export function hasCredentialUrl(value) {
+  const spans = credentialUrlSpans(value);
+  return spans === null || spans.length > 0;
+}
+
+function precedingHeaderSetter(value, index) {
+  index--;
+  const skipWhitespace = () => {
+    while (index >= 0 && /\s/u.test(value[index])) { index--; }
+  };
+  skipWhitespace();
+  if (value[index--] !== "(") { return ""; }
+  skipWhitespace();
+  const end = index + 1;
+  let characters = 0;
+  while (index >= 0 && /[a-z]/iu.test(value[index])) {
+    if (++characters > 16) { return ""; }
+    index--;
+  }
+  const method = value.slice(index + 1, end);
+  if (!/^(?:set|append|setRequestHeader)$/iu.test(method)) { return ""; }
+  skipWhitespace();
+  return value[index] === "." ? `.${method}(` : "";
+}
+
+export function hasUnsafeSerializedText(value, isUnsafe, depth = 0, isUnsafeRaw) {
+  value = value.replace(/^[+-](?![+-])/gmu, "");
+  if (isUnsafeRaw?.(value)) { return true; }
+  const separator = /\s*(?:\]\s*)?[:=]/uy;
+  const comma = /\s*,/uy;
+  const canonical = [];
+  let copiedThrough = 0;
+  for (const candidate of validJsonStringTokens(value)) {
+    if (candidate.limit) { return true; }
+    const { index: cursor, end, decoded } = candidate;
+    if (depth >= 16 || hasUnsafeSerializedText(decoded, isUnsafe, depth + 1, isUnsafeRaw)) { return true; }
+    separator.lastIndex = end;
+    const suffix = separator.exec(value)?.[0];
+    if (suffix && isUnsafe(`${JSON.stringify(decoded)}${suffix}`)) { return true; }
+    comma.lastIndex = end;
+    const setter = precedingHeaderSetter(value, cursor);
+    if (setter && comma.exec(value) && isUnsafe(`${setter}${JSON.stringify(decoded)},`)) { return true; }
+    if (cursor >= copiedThrough) {
+      canonical.push(value.slice(copiedThrough, cursor), `"${decoded}"`);
+      copiedThrough = end;
+    }
+  }
+  canonical.push(value.slice(copiedThrough));
+  return isUnsafe(canonical.join(""));
+}
+
 function hasCredentialLikeText(value) {
+  return hasUnsafeSerializedText(value, hasPlainCredentialLikeText, 0, hasCredentialUrl);
+}
+
+function hasPlainCredentialLikeText(value) {
   if (secret.test(value) || authorizationHeaderSetter.test(value)) { return true; }
-  for (const [, name] of value.matchAll(credentialAssignment)) {
-    if (/authorization/i.test(name)) { return true; }
+  let sourceAssignments;
+  for (const assignment of value.matchAll(credentialAssignment)) {
+    if (/authorization/i.test(assignment[1])) {
+      sourceAssignments ??= new Set(
+        [...value.matchAll(booleanSourceAssignment), ...value.matchAll(jestFunctionSourceAssignment)]
+          .map((declaration) => declaration.index)
+      );
+      if (!sourceAssignments.has(assignment.index)) { return true; }
+    }
   }
   for (const [, encoded] of value.matchAll(basicCredential)) {
     // Basic credentials encode user:password, unlike ordinary authentication prose.

@@ -67,6 +67,7 @@ import { issuePlanConfiguration, issuePlanContext, runIssuePlanCommand, SOURCE_G
 import { runSessionRecoveryCommand } from "../dashboard/session-recovery.js";
 import { createExecutorLease } from "../dashboard/executor-lease.js";
 import { restoreJobWorktree } from "../dashboard/job-worktree.js";
+import { discoverSecurityEvidence, securityEvidenceContext, securityEvidenceReadiness, securityRemediationProfile } from "../dashboard/security-evidence.js";
 
 const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const profileRelativePath = join(
@@ -106,7 +107,8 @@ function printUsage() {
 
 Usage:
   fixlab <repository> [--runtime <agency|copilot>] [--model <model>]
-  fixlab onboard [repository] [--from <source-checkout> | --reuse-setup] [--yes] [--authenticate] [--start-dashboard] [--runtime <agency|copilot>] [--model <model>]
+  fixlab onboard [repository] [--from <source-checkout> | --reuse-setup] [--yes] [--authenticate] [--check-security-access] [--start-dashboard] [--runtime <agency|copilot>] [--model <model>]
+  fixlab security-evidence [repository] [--check-access | --work-item <ADO-URL>]
   fixlab init [repository]
   fixlab notifications [repository] [--yes]
   fixlab prepare [repository] [--application=frontend|backend|browser] [--yes]
@@ -126,7 +128,7 @@ Usage:
   fixlab watch-review [repository] --ticket <id>
   fixlab watch-recover [repository] --ticket <id> --decision <accept|retry|leave> --review-token <value> --yes
   fixlab validate [repository] --pr <number> [--runtime <agency|copilot>] [--model <model>]
-  fixlab dashboard [repository] [--prepare [--yes]] [--port <number>] [--open|--no-open] [--keep-awake-minutes <minutes>] [--stop] [--runtime <agency|copilot>] [--model <model>]
+  fixlab dashboard [repository] [--prepare [--yes]] [--port <number>] [--open|--no-open] [--keep-awake-minutes <minutes>] [--diagnostics] [--stop] [--runtime <agency|copilot>] [--model <model>]
   fixlab chat [repository] [--port <number>] [--runtime <agency|copilot>] [--model <model>]
   fixlab keep-awake --minutes <minutes>
   fixlab --help
@@ -135,6 +137,8 @@ Commands:
   <repository>
             Open an interactive FixLab shell for setup, fixes, and validation.
   onboard   Run the plan-first repository onboarding workflow.
+  security-evidence
+            Report optional scanner readiness or discover approved linked findings.
   watch     Review or run tagged ADO ticket-to-draft-PR or Discussion automation.
   init      Add the FixLab repository profile template.
   notifications
@@ -1110,6 +1114,10 @@ function launch(repository, request, runtime, targetEnvironment = "", model = ""
     console.error("Production-backed API jobs require dashboard-owned, fresh job-bound authentication and the database read-only check. Use fixlab dashboard or fixlab chat; direct run/validate does not grant production access.");
     return 1;
   }
+  if (profile.browserAutomation?.validationPhases !== undefined) {
+    console.error("Staged synthetic and DEV business-write validation requires dashboard-owned gate execution. Use fixlab dashboard or fixlab chat; direct run/validate cannot skip phase dependencies.");
+    return 1;
+  }
   if (profile.worktreeSetup?.mode === "shared" && !readOnly &&
       !(choices.ticketAutomation && choices.ownedTicketSnapshot)) {
     console.error(
@@ -1152,6 +1160,7 @@ function launch(repository, request, runtime, targetEnvironment = "", model = ""
   }
 
   const guidance = [
+    ...(request ? [securityEvidenceContext(request)] : []),
     ...(analysisEvidence.length ? [analysisEvidenceContext(analysisEvidence)] : []),
     issuePlanContext(issuePlans),
     ...(analysisEvidence.length || issuePlans.traces.length ? [SOURCE_GUIDED_ANALYSIS] : []),
@@ -1182,9 +1191,11 @@ function launch(repository, request, runtime, targetEnvironment = "", model = ""
     ...(choices.skipLiveTests || choices.useDeployedBackend || choices.deferValidation
       ? [OPTIONAL_INTEGRATION_GUIDANCE,
         `Selected job choices: deferValidation=${choices.deferValidation === true}; skipLiveTests=${choices.skipLiveTests === true || choices.deferValidation === true}; useDeployedBackend=${choices.useDeployedBackend === true}.`] : []),
-    "For known external-folder prerequisites, offer permissionPreflight before executor launch; it only opens review, never grants access. Use reviewed component path-to-gate policies for change-aware validation; unknown paths, full-validation paths, explicit full coverage, and previously executed gates retain their required checks.",
-    "Use fixlab_dashboard_control for user-authorized dashboard operations. Read status first and bind its instance and current job. Do not ask again for routine steps already authorized; ask only for missing decisions or required approvals. For 'test this PR', verify the assigned checkout matches the PR source commit, then start playwright-only using the repository's Playwright configuration, selected environment and human-controlled authentication. Do not change code or use another checkout's evidence. Normal guards apply.",
-    "For a connected host conversation, use fixlab_dashboard_status and fixlab_dashboard_reply to surface a recovery question using the host's question UI and submit only the user's explicit answer to the same instance and job. Never infer approval. Honor user-selected scoped iteration: full regression is explicitly deferred, not passed; for strict ready publication, PR readiness stays blocked. Draft publication follows the local/integration distinction above. Efficient delivery permits publication after focused checks and explicitly required pre-publication gates. Continue independent safe checks after unrelated failures without bypassing dependencies. Reviewed workspace reuse must preserve the current branch, uncommitted work and existing PR; a changed fingerprint requires a new review. Runtime permissions and human authentication remain separate approvals.",
+    ...(request ? [
+      "For known external-folder prerequisites, offer permissionPreflight before executor launch; it only opens review, never grants access. Use reviewed component path-to-gate policies for change-aware validation; unknown paths, full-validation paths, explicit full coverage, and previously executed gates retain their required checks.",
+      "Use fixlab_dashboard_control for user-authorized dashboard operations. Read status first and bind its instance and current job. Do not ask again for routine steps already authorized; ask only for missing decisions or required approvals. For 'test this PR', verify the assigned checkout matches the PR source commit, then start playwright-only using the repository's Playwright configuration, selected environment and human-controlled authentication. Do not change code or use another checkout's evidence. Normal guards apply.",
+      "For a connected host conversation, use fixlab_dashboard_status and fixlab_dashboard_reply to surface a recovery question using the host's question UI and submit only the user's explicit answer to the same instance and job. Never infer approval. Honor user-selected scoped iteration: full regression is explicitly deferred, not passed; for strict ready publication, PR readiness stays blocked. Draft publication follows the local/integration distinction above. Efficient delivery permits publication after focused checks and explicitly required pre-publication gates. Continue independent safe checks after unrelated failures without bypassing dependencies. Reviewed workspace reuse must preserve the current branch, uncommitted work and existing PR; a changed fingerprint requires a new review. Runtime permissions and human authentication remain separate approvals."
+    ] : ["Read the repository-owned FixLab profile and follow the packaged fixlab agent's setup, isolation, validation, runtime-permission, authentication and publication rules. This interactive session grants no new access or approvals."]),
     ...(request ? [workItemValidationEvidenceGuidance({
       mode: readOnly ? "validate-only" : "fix-and-validate", testEvidence, ...choices
     })] : []),
@@ -1193,12 +1204,14 @@ function launch(repository, request, runtime, targetEnvironment = "", model = ""
         automaticLiveTesting: Boolean(request),
         postPrLiveReview: Boolean(request) && allowsPostPrLiveReview({ mode: "fix-and-validate", workflow, testEvidence, ...choices }) })
       : "Use strict delivery: all applicable local gates and required approvals remain mandatory before readiness. Honor the saved draft/ready publication choice. Read-only runs never create or update a PR.",
-    "Do not delete or edit transient test artifacts while validation is discovering or executing them; wait for owned validation to finish before cleanup.",
-    ...(choices.ownedTicketSnapshot ? [] : [
-      "Before validation in a new isolated worktree, plan `fixlab onboard WORKTREE --from SOURCE --runtime RUNTIME`. After scoped setup approval, add `--yes`. The source profile declares non-sensitive configuration in `worktreeSetup.files`. Never copy credentials or browser state. Missing configuration, authentication or denied runtime access is a blocker for the dependent check; do not retry unchanged approvals or grant blanket path access. Sign-in and MFA remain human-controlled. In read-only modes, do not provision or alter configuration; report missing prerequisites as blocked."
-    ]),
-    "Dashboard isolation is assigned automatically when required; continue the same job in its owned checkout. Code work remains parallel in separate owned checkouts. Before directly starting local applications, authentication helpers or live checks outside configured gates, acquire the assigned dashboard's `fixlab gate --port <port> --job <id> --resource local-testing --repository <worktree>`. Local-stack/live-test gates reserve shared testing automatically and wait without failing. A kept-open preview retains the reservation until it stops. Acquisition is not validation evidence; never clear another owner's reservation or copy credentials, runtime grants or validation evidence.",
-    "Prefix FixLab-created pull-request titles with `FLAB:` followed by a concise coding-change description. Use the repository's PR template with clear Markdown sections for the problem, changes, validation and risks, and accurate validation checkboxes.",
+    ...(request ? [
+      "Do not delete or edit transient test artifacts while validation is discovering or executing them; wait for owned validation to finish before cleanup.",
+      ...(choices.ownedTicketSnapshot ? [] : [
+        "Before validation in a new isolated worktree, plan `fixlab onboard WORKTREE --from SOURCE --runtime RUNTIME`. After scoped setup approval, add `--yes`. The source profile declares non-sensitive configuration in `worktreeSetup.files`. Never copy credentials or browser state. Missing configuration, authentication or denied runtime access is a blocker for the dependent check; do not retry unchanged approvals or grant blanket path access. Sign-in and MFA remain human-controlled. In read-only modes, do not provision or alter configuration; report missing prerequisites as blocked."
+      ]),
+      "Dashboard isolation is assigned automatically when required; continue the same job in its owned checkout. Code work remains parallel in separate owned checkouts. Before directly starting local applications, authentication helpers or live checks outside configured gates, acquire the assigned dashboard's `fixlab gate --port <port> --job <id> --resource local-testing --repository <worktree>`. Local-stack/live-test gates reserve shared testing automatically and wait without failing. A kept-open preview retains the reservation until it stops. Acquisition is not validation evidence; never clear another owner's reservation or copy credentials, runtime grants or validation evidence.",
+      "Prefix FixLab-created pull-request titles with `FLAB:` followed by a concise coding-change description. Use the repository's PR template with clear Markdown sections for the problem, changes, validation and risks, and accurate validation checkboxes."
+    ] : []),
     readOnly
       ? "Do not publish a pull request or change its draft status in read-only mode."
       : workflow.publication === "draft"
@@ -1221,9 +1234,26 @@ function launch(repository, request, runtime, targetEnvironment = "", model = ""
       ]
       : [])
   ].join(" ").replace(/\s+/gu, " ");
+  const startupGuidance = request ? guidance : [
+    COPILOT_EXECUTION_GUIDANCE,
+    "Follow the packaged FixLab agent and repository-owned profile. Reuse their setup, recovery, tool, publication and data-safety instructions instead of requesting the same decisions again. No runtime permission or business-write approval is granted by this startup context.",
+    ...(profile.validation?.liveTestsRequired === false ? [UNIT_TEST_ONLY_GUIDANCE] : []),
+    ...(profile.browserAutomation?.mode === "api" ? [API_ONLY_PLAYWRIGHT_GUIDANCE] : []),
+    ...(readOnly ? [TRANSIENT_PLAYWRIGHT_GUIDANCE, "Read-only runs must not change product source, publish a PR or change its draft status."] : []),
+    ...(choices.deferValidation ? [UNVERIFIED_DRAFT_GUIDANCE] : []),
+    ...(choices.skipLiveTests || choices.useDeployedBackend || choices.deferValidation
+      ? [OPTIONAL_INTEGRATION_GUIDANCE,
+        `Selected job choices: deferValidation=${choices.deferValidation === true}; skipLiveTests=${choices.skipLiveTests === true || choices.deferValidation === true}; useDeployedBackend=${choices.useDeployedBackend === true}.`] : []),
+    workflow.mode === "efficient"
+      ? efficientWorkflowGuidance(workflow, { dashboard: false, automaticLiveTesting: false, postPrLiveReview: false })
+      : "Use strict delivery: required local gates and approvals remain mandatory. Honor the saved publication choice.",
+    ...(selectedEnvironment ? [
+      `Use ${selectedEnvironment} as the user-selected validation environment for profile-defined application startup and Playwright live testing. Do not silently fall back to another environment; block with the exact prerequisite if ${selectedEnvironment} is unavailable or unsafe.`
+    ] : [])
+  ].join(" ").replace(/\s+/gu, " ");
   const prompt =
     request || selectedEnvironment || interactiveRequest || Object.keys(choices).length
-      ? `${guidance}${request || interactiveRequest ? ` Request: ${request || interactiveRequest}` : ""}`
+      ? `${startupGuidance}${request || interactiveRequest ? ` Request: ${request || interactiveRequest}` : ""}`
       : "";
   const invocation = request
     ? runtime === "copilot"
@@ -1236,13 +1266,17 @@ function launch(repository, request, runtime, targetEnvironment = "", model = ""
         })
       : buildAgencyInvocation({
           packageRoot,
+          profile,
           prompt,
           sessionId: randomUUID(),
           additionalDirs: linkedDependencyDirectories(repository)
         })
     : {
         args: [
-          ...(runtime === "agency" ? ["copilot"] : []),
+          ...(runtime === "agency" ? [
+            "copilot",
+            ...(securityRemediationProfile(profile) ? ["--profile", securityRemediationProfile(profile)] : [])
+          ] : []),
           "--plugin-dir",
           packageRoot,
           "--agent",
@@ -1257,7 +1291,8 @@ function launch(repository, request, runtime, targetEnvironment = "", model = ""
   if (choices.execute) {
     return choices.execute({ repository, prompt });
   }
-  const result = spawnSync(runtime, invocation.args, {
+  const result = spawnSync(runtime, process.platform === "win32"
+    ? invocation.args.map(quoteWindowsArgument) : invocation.args, {
     cwd: repository,
     env: { ...process.env, FIXLAB_HELPER_ROOT: packageRoot,
       FIXLAB_REPOSITORY: repository, FIXLAB_DEV_API_ENVIRONMENT: selectedEnvironment ?? "" },
@@ -1387,8 +1422,13 @@ function parseDashboardArguments(args) {
   let stop = false;
   let prepareRequested = false;
   let preparationApproved = false;
+  let diagnostics = false;
   for (let index = 0; index < args.length; index += 1) {
     const argument = args[index];
+    if (argument === "--diagnostics") {
+      diagnostics = true;
+      continue;
+    }
     if (argument === "--stop") {
       stop = true;
       continue;
@@ -1449,6 +1489,9 @@ function parseDashboardArguments(args) {
   if (preparationApproved && !prepareRequested) {
     return { error: "dashboard --yes requires --prepare" };
   }
+  if (stop && diagnostics) {
+    return { error: "dashboard --diagnostics cannot be combined with --stop" };
+  }
   return {
     repository: resolveRepository(repositoryArgument),
     port,
@@ -1456,7 +1499,8 @@ function parseDashboardArguments(args) {
     keepAwakeMinutes,
     stop,
     prepareRequested,
-    preparationApproved
+    preparationApproved,
+    diagnostics
   };
 }
 
@@ -1654,10 +1698,15 @@ function parseOnboardArguments(args) {
   let authenticateBrowser = false;
   let startDashboard = false;
   let reuseSetup = false;
+  let checkSecurityAccess = false;
   for (let index = 0; index < runtimeArguments.args.length; index += 1) {
     const argument = runtimeArguments.args[index];
     if (argument === "--reuse-setup") {
       reuseSetup = true;
+      continue;
+    }
+    if (argument === "--check-security-access") {
+      checkSecurityAccess = true;
       continue;
     }
     if (argument === "--from") {
@@ -1696,6 +1745,7 @@ function parseOnboardArguments(args) {
     model: runtimeArguments.model,
     source,
     reuseSetup,
+    checkSecurityAccess,
     approved,
     authenticateBrowser,
     startDashboard
@@ -1708,6 +1758,7 @@ async function onboard({
   model,
   source,
   reuseSetup,
+  checkSecurityAccess,
   approved,
   authenticateBrowser,
   startDashboard
@@ -1725,6 +1776,7 @@ async function onboard({
     const plan = planSharedSetup(repository);
     console.log(`Reuse existing setup in this checkout; new jobs use branches from ${plan.configuration.remote}/${plan.configuration.baseBranch}.`);
     console.log(`Branch prefix: ${plan.configuration.prefix}; automatic source stashing: ${plan.configuration.autoStash ? "enabled by existing profile" : "off"}.`);
+    console.log(`Branch preparation: ${plan.configuration.refreshAllJobs ? "all new job modes, including validation-only and Playwright-only" : "new fix-and-validate jobs only; validation keeps the selected branch"}.`);
     console.log("Preserve dependencies, authentication helpers and private browser state in place. Do not copy credentials or start a job.");
     if (plan.profile.worktreeSetup.bindExpectedCommit) {console.log("Bind the ignored local profile to the selected job branch commit; fresh job proof remains required.");}
     if (!approved) {
@@ -1776,6 +1828,18 @@ async function onboard({
   if (error) {
     console.error(`Cannot onboard repository because ${error}.`);
     return 1;
+  }
+  console.log("Optional security evidence readiness (separate from application setup):");
+  try {
+    console.log(JSON.stringify(await securityEvidenceReadiness(repository, profile, {
+      checkAccess: approved && checkSecurityAccess
+    }), null, 2));
+  } catch (securityError) {
+    console.error(`Optional security evidence is blocked: ${securityError.message}`);
+  }
+  console.log("Configure analysis.securityEvidence; use fixlab security-evidence for its separate readiness report. No scanner helper is executed automatically.");
+  if (checkSecurityAccess && !approved) {
+    console.log("Security access was not checked. Review the plan before adding --yes --check-security-access.");
   }
   const configurationErrors = browserConfigurationErrors(profile, repository);
   if (configurationErrors.length) {
@@ -1850,9 +1914,40 @@ async function onboard({
 
   console.log("");
   console.log("FixLab onboarding is ready.");
+  console.log("Optional security evidence retains the separate readiness/blocker report above; application readiness does not establish scanner access.");
   console.log("Start the dashboard with:");
   console.log(`  fixlab dashboard "${repository}" --runtime ${runtime}${model ? ` --model ${model}` : ""}`);
   return 0;
+}
+
+async function securityEvidence(args) {
+  let repositoryArgument;
+  let workItem;
+  let checkAccess = false;
+  for (let index = 0; index < args.length; index += 1) {
+    const argument = args[index];
+    if (argument === "--check-access" && !checkAccess) {
+      checkAccess = true;
+    } else if (argument === "--work-item" && workItem === undefined && args[index + 1] &&
+        !args[index + 1].startsWith("-")) {
+      workItem = args[++index];
+    } else if (!argument.startsWith("-") && repositoryArgument === undefined) {
+      repositoryArgument = argument;
+    } else {
+      throw new Error("Usage: fixlab security-evidence [repository] [--check-access | --work-item <ADO-URL>]");
+    }
+  }
+  if (checkAccess && workItem !== undefined) {
+    throw new Error("Choose --check-access or --work-item, not both.");
+  }
+  const repository = resolveRepository(repositoryArgument);
+  const { profile, error } = loadProfile(repository);
+  if (error) { throw new Error(error); }
+  const report = workItem === undefined
+    ? await securityEvidenceReadiness(repository, profile, { checkAccess })
+    : await discoverSecurityEvidence(repository, profile, workItem);
+  console.log(JSON.stringify(report, null, 2));
+  return report.status === "disabled" ? 0 : 2;
 }
 
 function openBrowser(url) {
@@ -1888,8 +1983,13 @@ async function dashboard(
   keepAwakeMinutes = 0,
   model = "",
   prepareRequested = false,
-  preparationApproved = false
+  preparationApproved = false,
+  diagnostics = false
 ) {
+  if (diagnostics && runtime !== "copilot") {
+    console.error("dashboard --diagnostics requires --runtime copilot");
+    return 1;
+  }
   if (!existsSync(join(repository, profileRelativePath)) &&
       lstatSync(join(repository, profileExampleRelativePath), { throwIfNoEntry: false })) {
     initializeProfile(repository);
@@ -1930,6 +2030,7 @@ async function dashboard(
     packageRoot,
     runtime,
     model,
+    diagnostics,
     preflight: runJobPreflight,
     shutdownToken,
     onShutdown: () => close?.()
@@ -1945,6 +2046,9 @@ async function dashboard(
   console.log(`FixLab dashboard: ${address.url}`);
   console.log(`Repository: ${repository}`);
   console.log(`Runtime: ${runtime}`);
+  if (diagnostics) {
+    console.log("Opt-in diagnostics enabled: redacted bounded excerpts, not a complete transcript. Review ZIP exports before sharing.");
+  }
   if (model) {
     console.log(`Model: ${model}`);
   }
@@ -2195,6 +2299,9 @@ async function main(args) {
       return 1;
     }
     return onboard(parsed);
+  }
+  if (command === "security-evidence") {
+    return securityEvidence(rest);
   }
 
   if (command === "setup-queries") {
@@ -2511,7 +2618,8 @@ async function main(args) {
       parsed.keepAwakeMinutes,
       runtimeArguments.model,
       parsed.prepareRequested,
-      parsed.preparationApproved
+      parsed.preparationApproved,
+      parsed.diagnostics
     );
   }
 

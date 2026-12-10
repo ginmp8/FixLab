@@ -41,6 +41,12 @@ function run(args, cwd, environment = {}, input = undefined, timeout = undefined
   });
 }
 
+function unquotedRuntimeArguments(output) {
+  const line = output.split(/\r?\n/u).find(value => value.startsWith("ARGS:"));
+  assert.ok(line, "the runtime shim must report its launch arguments");
+  return line.slice("ARGS:".length).replace(/"([^"]*)"/gu, "$1");
+}
+
 async function availableLoopbackPort() {
   const probe = createServer();
   await new Promise((resolvePort, reject) => {
@@ -348,7 +354,7 @@ test("CLI preserves model selection without interpreting request text as flags",
         { ...environment, ...(options.length ? {} : { FIXLAB_MODEL: "hydrafusion" }) }
       );
       assert.equal(result.status, 0, result.stderr);
-      assert.match(result.stdout, new RegExp(`--model ${model.replaceAll(".", "\\.")}`));
+      assert.match(unquotedRuntimeArguments(result.stdout), new RegExp(`--model ${model.replaceAll(".", "\\.")}`));
       assert.equal(result.stdout.includes("--experimental"), model === "hydrafusion");
       assert.match(result.stdout, /Explain --model in request text/);
     }
@@ -397,6 +403,84 @@ test("onboard creates a new profile and stops before placeholder setup", () => {
   } finally {
     rmSync(repository, { recursive: true, force: true });
   }
+});
+
+test("private remediation profiles reach interactive Agency launches without affecting plain Copilot", (t) => {
+  const f = querySetupFixture(t);
+  f.profile.analysis.securityEvidence = {
+    enabled: true, azureDevOpsProjects: [], artifactMappings: [],
+    remediation: { agencyProfile: "private-security" }
+  };
+  f.save();
+  for (const runtime of ["agency", "copilot"]) {
+    for (const request of [[], ["--", "Review the configured security finding."]]) {
+      const result = run(["run", f.repository, "--runtime", runtime, ...request], f.repository, f.environment);
+      assert.equal(result.status, 0, result.stderr);
+      const argv = JSON.parse(result.stdout.split(/\r?\n/u)
+        .find(line => line.startsWith("RUNTIME_ARGV:")).slice("RUNTIME_ARGV:".length));
+      assert.equal(argv.includes("--profile"), runtime === "agency");
+      if (runtime === "agency") { assert.equal(argv[argv.indexOf("--profile") + 1], "private-security"); }
+      assert.equal(argv.includes("--allow-all-tools"), false);
+    }
+  }
+});
+
+test("security evidence is discoverable, opt-in and offline during unapproved onboarding", () => {
+  const repository = mkdtempSync(join(tmpdir(), "fixlab-cli-security-"));
+  try {
+    assert.equal(run(["init", repository], repository).status, 0);
+    const profilePath = join(repository, ".github", "fixlab", "repository-profile.json");
+    const profile = JSON.parse(readFileSync(profilePath, "utf8"));
+    assert.equal(profile.analysis.securityEvidence.enabled, false);
+    const disabled = run(["security-evidence", repository], repository);
+    assert.equal(disabled.status, 0, disabled.stderr);
+    assert.equal(JSON.parse(disabled.stdout).status, "disabled");
+    profile.analysis.securityEvidence = {
+      enabled: true,
+      azureDevOpsProjects: [{ organization: "example-org", project: "Example Project" }],
+      artifactMappings: [{ component: "frontend dependencies", paths: ["frontend/package-lock.json"] }]
+    };
+    const profileBytes = JSON.stringify(profile);
+    writeFileSync(profilePath, profileBytes);
+    for (const directory of ["frontend", "backend/src"]) {
+      mkdirSync(join(repository, directory), { recursive: true });
+    }
+    writeFileSync(join(repository, "frontend", "package-lock.json"), "{}");
+    const environment = createPackageManagerShims(repository);
+    const marker = join(repository, "authentication-attempted");
+    const az = join(repository, "bin", process.platform === "win32" ? "az.cmd" : "az");
+    writeFileSync(az, process.platform === "win32"
+      ? `@echo off\r\necho attempted > "${marker}"\r\nexit /b 1\r\n`
+      : `#!/bin/sh\nprintf attempted > '${marker}'\nexit 1\n`);
+    if (process.platform !== "win32") { chmodSync(az, 0o755); }
+    const readiness = run(["security-evidence", repository], repository, environment);
+    assert.equal(readiness.status, 2, readiness.stderr);
+    assert.equal(JSON.parse(readiness.stdout).sources[0].status, "not-checked");
+    assert.equal(JSON.parse(readiness.stdout).scanner.status, "not-configured");
+    const onboarding = run(["onboard", repository, "--check-security-access"], repository, environment);
+    assert.equal(onboarding.status, 0, onboarding.stderr);
+    assert.match(onboarding.stdout, /Security access was not checked/u);
+    assert.match(onboarding.stdout, /separate from application setup/u);
+    assert.equal(existsSync(marker), false);
+    assert.equal(readFileSync(profilePath, "utf8"), profileBytes);
+    const denied = run(["security-evidence", repository, "--work-item",
+      "https://dev.azure.com/unapproved-org/Other/_workitems/edit/42"], repository, environment);
+    assert.equal(denied.status, 1);
+    assert.match(denied.stderr, /allowlist/u);
+    assert.equal(existsSync(marker), false);
+    for (const args of [
+      ["--work-item"], ["--check-access", "--work-item", "https://example.test/42"],
+      ["--unknown"], ["--check-access", "--check-access"]
+    ]) {
+      assert.equal(run(["security-evidence", repository, ...args], repository, environment).status, 1);
+    }
+    assert.match(run(["--help"], repository).stdout, /fixlab security-evidence/u);
+    const checked = run(["security-evidence", repository, "--check-access"], repository, environment);
+    assert.equal(checked.status, 2, checked.stderr);
+    assert.equal(JSON.parse(checked.stdout).sources[0].status, "access-required");
+    assert.equal(existsSync(marker), true);
+    assert.equal(readFileSync(profilePath, "utf8"), profileBytes);
+  } finally { rmSync(repository, { recursive: true, force: true }); }
 });
 
 test("onboard reuses the repository example and plans setup without executing commands", () => {
@@ -559,8 +643,18 @@ test("onboard reuse setup plans without changes and rejects separate worktree pr
     const plan = run(["onboard", repository, "--reuse-setup"], repository);
     assert.equal(plan.status, 0, plan.stderr);
     assert.match(plan.stdout, /Reuse existing setup in this checkout/);
+    assert.match(plan.stdout, /validation keeps the selected branch/);
     assert.match(plan.stdout, /No files or commands changed/);
     assert.equal(readFileSync(profilePath, "utf8"), original);
+    const profile = JSON.parse(original);
+    profile.worktreeSetup = { ...profile.worktreeSetup, autoStash: true, refreshAllJobs: true };
+    const allJobsProfile = JSON.stringify(profile);
+    writeFileSync(profilePath, allJobsProfile);
+    const allJobs = run(["onboard", repository, "--reuse-setup"], repository);
+    assert.equal(allJobs.status, 0, allJobs.stderr);
+    assert.match(allJobs.stdout, /all new job modes, including validation-only and Playwright-only/);
+    assert.match(allJobs.stdout, /automatic source stashing: enabled by existing profile/);
+    assert.equal(readFileSync(profilePath, "utf8"), allJobsProfile);
     const conflict = run(["onboard", repository, "--reuse-setup", "--from", repository], repository);
     assert.equal(conflict.status, 1);
     assert.match(conflict.stderr, /not both/);
@@ -1462,6 +1556,17 @@ test("dashboard rejects unknown options before starting", () => {
   assert.match(result.stderr, /unknown dashboard option/);
 });
 
+test("dashboard diagnostics requires explicit Copilot capture rather than stop or Agency", () => {
+  for (const [args, expected] of [
+    [["--diagnostics", "--stop"], /cannot be combined/],
+    [["--diagnostics", "--runtime", "agency"], /requires --runtime copilot/]
+  ]) {
+    const result = run(["dashboard", ...args], process.cwd());
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, expected);
+  }
+});
+
 async function verifyDashboardActivation(prepareRequested) {
   const repository = mkdtempSync(join(tmpdir(), "fixlab-cli-dashboard-example-"));
   const port = await availableLoopbackPort();
@@ -1497,7 +1602,7 @@ async function verifyDashboardActivation(prepareRequested) {
     rejectStarted = rejectStart;
   });
   const child = spawn(process.execPath, [
-    cli, "dashboard", repository, "--port", String(port),
+    cli, "dashboard", repository, "--port", String(port), "--runtime", "copilot", "--diagnostics",
     ...(prepareRequested ? ["--prepare", "--yes"] : [])
   ], {
     cwd: repository, stdio: ["ignore", "pipe", "pipe"]
@@ -1816,8 +1921,8 @@ test("run passes the stable Copilot FixLab agent through Agency with real DEV re
 
     assert.equal(result.status, 0);
     assert.match(
-      result.stdout,
-      /ARGS:copilot --session-id [a-f0-9-]{36} -- --plugin-dir [^\r\n]+ --agent fixlab:fixlab/
+      unquotedRuntimeArguments(result.stdout),
+      /copilot --session-id [a-f0-9-]{36} -- --plugin-dir [^\r\n]+ --agent fixlab:fixlab/
     );
     assert.doesNotMatch(result.stdout, /--interactive/);
     assert.match(result.stdout, /Use development as the user-selected validation environment/);
@@ -1925,6 +2030,27 @@ for (const runtime of ["agency", "copilot"]) {
     }
   });
 }
+
+test("direct run and validate preserve dashboard-owned staged validation", () => {
+  const repository = mkdtempSync(join(tmpdir(), "fixlab-cli-staged-"));
+  try {
+    assert.equal(run(["init", repository], repository).status, 0);
+    const path = join(repository, ".github", "fixlab", "repository-profile.json");
+    const profile = JSON.parse(readFileSync(path, "utf8"));
+    profile.browserAutomation.validationPhases = {
+      syntheticScript: "test:synthetic", businessWriteScript: "test:business"
+    };
+    writeFileSync(path, JSON.stringify(profile));
+    for (const args of [
+      ["run", repository, "--", "Validate the configured journey."],
+      ["validate", repository, "--pr", "123"]
+    ]) {
+      const result = run(args, repository);
+      assert.equal(result.status, 1);
+      assert.match(result.stderr, /requires dashboard-owned gate execution/);
+    }
+  } finally { rmSync(repository, { recursive: true, force: true }); }
+});
 
 test("direct run and validate cannot bypass production database job-bound proof", () => {
   const repository = mkdtempSync(join(tmpdir(), "fixlab-cli-production-"));
@@ -2074,7 +2200,7 @@ test("run launches the FixLab plugin directly through Copilot", () => {
 
     assert.equal(result.status, 0);
     assert.match(
-      result.stdout,
+      unquotedRuntimeArguments(result.stdout),
       /--plugin-dir [^\r\n]+ --agent fixlab:fixlab/
     );
     assert.match(result.stdout, /--autopilot/);
@@ -2143,7 +2269,7 @@ test("run selects HydraFusion through Copilot CLI arguments or environment", () 
       environment
     );
     assert.equal(explicit.status, 0);
-    assert.match(explicit.stdout, /--experimental --model hydrafusion/);
+    assert.match(unquotedRuntimeArguments(explicit.stdout), /--experimental --model hydrafusion/);
 
     const fromEnvironment = run(
       [
@@ -2161,7 +2287,7 @@ test("run selects HydraFusion through Copilot CLI arguments or environment", () 
     );
     assert.equal(fromEnvironment.status, 0);
     assert.match(
-      fromEnvironment.stdout,
+      unquotedRuntimeArguments(fromEnvironment.stdout),
       /--experimental --model hydrafusion/
     );
   } finally {
@@ -2201,7 +2327,7 @@ test("run without a request preserves interactive Agency mode", () => {
 
     assert.equal(result.status, 0);
     assert.match(
-      result.stdout,
+      unquotedRuntimeArguments(result.stdout),
       /--plugin-dir [^\r\n]+ --agent fixlab:fixlab/
     );
     assert.doesNotMatch(result.stdout, /--interactive/);
@@ -2218,7 +2344,7 @@ test("run without a request preserves interactive Agency mode", () => {
 
     assert.equal(directResult.status, 0);
     assert.match(
-      directResult.stdout,
+      unquotedRuntimeArguments(directResult.stdout),
       /--plugin-dir [^\r\n]+ --agent fixlab:fixlab/
     );
     assert.doesNotMatch(directResult.stdout, /--interactive/);
@@ -2259,6 +2385,7 @@ test("run without a request keeps Agency guidance interactive", () => {
 
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stdout, /--interactive/);
+    assert.ok(result.stdout.length < 8000, "interactive startup must stay below the Windows command-line limit");
     assert.doesNotMatch(result.stdout, /Reusable PR learning:/);
     assert.doesNotMatch(result.stdout, /Prompted draft handoff:|Automatic live validation:|Work-item validation evidence:/);
     assert.doesNotMatch(result.stdout, /--session-id/);
@@ -2307,6 +2434,7 @@ test("run without a request keeps Copilot environment guidance interactive", () 
 
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stdout, /--interactive/);
+    assert.ok(result.stdout.length < 8000, "interactive startup must stay below the Windows command-line limit");
     assert.doesNotMatch(result.stdout, /Reusable PR learning:/);
     assert.doesNotMatch(result.stdout, /Prompted draft handoff:|Automatic live validation:|Work-item validation evidence:/);
     assert.match(

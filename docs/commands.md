@@ -1,5 +1,22 @@
 # FixLab commands
 
+## Security evidence readiness
+
+`fixlab security-evidence [repository]` reports optional
+`analysis.securityEvidence` configuration offline. Add `--check-access` for
+explicit read-only ADO project checks, or `--work-item <ADO-URL>` for bounded
+discovery in the configured project allowlist. These flags are mutually
+exclusive. `fixlab onboard --check-security-access --yes` also requests the
+project checks after setup review; onboarding without approval never connects.
+No scanner helper, binary attachment or dashboard is executed/downloaded.
+Credential-bearing text fields, comments and attachment names are omitted.
+A rejected token (HTTP 401) invalidates the shared token cache and stops further
+reads in that operation; no failed request is replayed. A later independent
+operation reacquires authentication without granting missing permissions.
+Missing optional security evidence is separate from application readiness.
+See [security evidence onboarding](repository-onboarding.md#optional-security-finding-evidence)
+for settings, limits, scanner-helper discovery and exit statuses.
+
 ## Dashboard ownership recovery
 
 `fixlab recover-sessions [repository]` previews obsolete dashboard registrations.
@@ -63,6 +80,45 @@ skips irrelevant local-stack setup, and does not run broad unit/build gates or
 create a PR. Missing browser runner/authentication prerequisites still block.
 Local-fix and PR claims still require the matching checkout and application.
 
+For a configured hosted browser target, start an explicitly read-only dashboard
+job with `mode: "playwright-only"`, `browserTarget: "hosted-dev"` and
+`targetEnvironment: "dev"`. Target IDs and HTTPS origins come from
+`browserAutomation.targets`, not arbitrary request URLs. A browser-only request
+containing one approved origin can select that configured target, including a
+deep link; conflicting or unapproved URLs are rejected instead of falling back
+to localhost. Use an explicit target when the request also contains ticket or
+documentation URLs. `"local"` explicitly selects the existing local target.
+Hosted jobs cannot start local applications, grant writes, intercept mutations,
+skip live assertions or claim that unpublished code has been tested.
+
+## Execution audit in the dashboard and Copilot Chat
+
+Select a job and click **View audit trail** to inspect recorded native Copilot SDK
+tool events. Starts record requested file paths; completion records success or
+failure and SDK-reported committed file edits, including partial failures.
+Only a small allowlist of argument-free package-script/test/build commands is displayed.
+Other command arguments, search text, raw output, diffs, private paths and browser
+state are deliberately omitted. Retention is bounded and reports dropped events.
+Older jobs and non-SDK execution have no retroactive trace; this is not a complete
+system or tamper-proof security audit.
+
+In VS Code Copilot Chat, ask **"Show this FixLab job's audit trail in chat."**
+`fixlab_dashboard_audit` renders a read-only MCP App with a **View audit trail**
+button on hosts supporting MCP Apps. Expanding the trail starts serial live
+reads every five seconds; hiding it, closing the view or hiding its document
+stops polling. A failed read pauses automatic updates; explicit refresh retries
+only the same job. Refresh reads the same
+job through the MCP connection, without an AI request, job execution or new
+permissions. Existing control tools are model-only, not callable by the app.
+Clients without MCP Apps receive a dashboard link instead. Reload/restart the
+FixLab MCP connection after updating the installed build to discover the tool.
+The ordinary Copilot chat log does not automatically include FixLab's child SDK
+tool events.
+
+The dashboard fallback URL pins both job and instance. A dashboard restart
+requires a fresh link, but validated audit metadata survives in job snapshots.
+Opening either view does not start, resume, modify or authorize work.
+
 ## Interactive repository shell
 
 Issue-specific trace lookups and transient browser reproductions use
@@ -75,6 +131,9 @@ fixlab <repository> [--runtime <agency|copilot>]
 
 Opens an interactive FixLab agent in the selected repository, retaining context
 for onboarding, diagnosis, scoped changes, validation, and authorized PR work.
+Interactive startup reuses the packaged agent's shared guidance while retaining
+the selected environment and workflow settings, keeping the initial command
+within Windows shell limits without taking over terminal input.
 
 Use `fixlab run <repository> -- <request>` when the complete request is already
 known and should execute without first entering the interactive conversation.
@@ -217,6 +276,70 @@ do not relabel them to bypass failures. This classification affects only
 eligible draft publication: all applicable gates keep their outcomes and
 remain required for full validation. Missing or stale local evidence blocks
 the draft, and profile/source changes require fresh verification.
+
+### Synthetic checks before DEV business writes
+
+In **Repository settings**, enable staged live validation and choose two
+existing npm scripts from the configured browser package. Review the profile
+change before applying it. Enabling these phases does not create test journeys,
+grant DEV writes, authenticate, or start a job. Both scripts must assert the requested behavior,
+not merely start an application, sign in, or capture a screenshot.
+
+The equivalent optional browser profile configuration is:
+
+```json
+{
+  "browserAutomation": {
+    "workingDirectory": "frontend",
+    "validationPhases": {
+      "syntheticScript": "test:synthetic",
+      "businessWriteScript": "test:business",
+      "timeoutSeconds": 600
+    }
+  }
+}
+```
+
+Define those npm scripts in the browser package first. Each may select a focused
+Playwright journey. This configuration adds two required, non-reusable
+dashboard-owned gates, including in Playwright-only mode:
+
+1. `live-synthetic` runs the synthetic script with
+   `FIXLAB_LIVE_TEST_PHASE=synthetic` and DEV mutation/selection modes set to
+   `intercepted`. Its reviewed fixture must intercept mutations; the guarded
+   real-write browser helper rejects this mode. This is not a network sandbox.
+2. `live-business-write` runs the business script only after a successful
+   synthetic command for the same source, profile and authentication-helper
+   revision. It requires an explicitly selected DEV environment, normal
+   authentication and separately reviewed persistent
+   `browserAutomation.dataSafety.devWrite.allowAll=true` access. Read-only or
+   intercepted job selections still prohibit this phase.
+
+Live staged jobs must submit DEV explicitly, even for DEV-only profiles.
+The ordinary single-environment fallback cannot authorize these phases.
+Explicitly deferred draft code-work jobs retain their existing contract.
+
+Both use the existing `fixlab gate` command supplied by the owning dashboard.
+The business journey must write approved test records, capture their safe
+references, independently read back the expected business state, and retain
+actual assertions, request correlations, screenshots and permitted cleanup
+outcomes. Runner success proves only its implemented assertions; a synthetic
+pass or HTTP 200 never proves a real write persisted.
+
+Failed, cancelled, changed or recovered synthetic evidence cannot unlock writes.
+After a business command has been attempted, FixLab refuses to replay it in the
+same job, including after recovery. Its attempt is saved before launch; missing
+execution history or a persistence error blocks dispatch. Reconcile record state
+and any uncertain submission before starting a new reviewed job. Never automatically retry a
+non-idempotent submission. These phases do not enable SIT/PPE or production
+writes, waive managed permissions, or replace human sign-in.
+
+The new-job composer shows the configured commands and DEV access status before
+execution. Its separate **Auto-approve eligible native tools**
+choice uses the existing explicitly confirmed per-executor permission policy;
+it does not grant business writes, managed approvals or authentication. Existing
+jobs and their permissions are not changed. Direct `run`/`validate` cannot
+replace these dashboard-owned phases; use `fixlab dashboard` or `fixlab chat`.
 
 ### API-only validation
 
@@ -712,6 +835,30 @@ The UI starts one selected-runtime job at a time
 and displays the intake, diagnosis, reproduce, fix, review, local-stack,
 live-test, and pull-request stages with polled logs.
 
+For opt-in local diagnostic ZIPs, start the Copilot dashboard with:
+
+```text
+fixlab dashboard C:\source\application --runtime copilot --diagnostics
+```
+
+Subsequent jobs capture redacted prompt/assistant excerpts, validated tool
+metadata and allowlisted command lines. Use **Download diagnostics ZIP** on a
+captured job to save its manifest, events and validation statuses locally.
+Capture is off by default and cannot reconstruct older events. It excludes
+raw tool bodies, source/code blocks, non-allowlisted command arguments, browser
+state, private URLs and hidden reasoning; it does not enable native debug logs
+or promise a complete transcript. Structured-data suffixes, including browser
+state embedded in prose, are omitted rather than attempting to preserve their
+individual fields. Unicode/hex-escaped excerpts are omitted rather than decoded.
+Excerpts may be heavily reduced. Review ZIPs before sharing.
+
+Private capture files live under the checkout-specific Git directory in
+`fixlab/diagnostics`. Each job retains at most 1000 events and 256 KiB, with
+dropped-event counts in its manifest. After 20 job captures, review/archive the
+existing captures before starting another traced job. A restart without the
+flag stops new capture but still permits export of retained captured jobs.
+No job, authentication or upload is started by downloading a ZIP.
+
 Use `--keep-awake-minutes` to prevent system sleep temporarily while the
 dashboard is running:
 
@@ -859,8 +1006,12 @@ retained; private credentials and browser state are not copied.
 The watcher preview includes the configured frontend, backend and browser restore
 commands. Before each fresh owned snapshot enters read-only review, the host runs
 only those commands through `fixlab prepare --application=<frontend|backend|browser>
---yes`. A ten-minute restore-command budget is divided between the configured
-applications, with bounded owned-process termination grace. Each application is
+--yes`. Each configured application has its own ten-minute restore-command budget
+by default, with bounded owned-process termination grace. Set the reviewed
+`validation.dependencyRestoreTimeoutMinutes` to an integer from 1 to 60 for a
+different per-application allowance; invalid values block preparation.
+Adding backend or browser setup does
+not shorten the frontend allowance. Each application is
 attempted independently, so a failed frontend restore cannot prevent backend setup.
 Application/browser startup, sign-in and onboarding are not requested.
 Restore directories must remain inside the owned snapshot, and its reviewed
@@ -923,6 +1074,13 @@ section with the pinned target, deployed revision or explicit unknown, and evide
 The executor reports these separately; missing evidence remains unknown.
 A proposed cause is not promoted to a confirmed cause, planned work is not completed
 work, and skipped or unreported checks are not passed.
+
+A rejected final report gets at most one correction, using retained evidence
+only, when the executor can enforce tool-free reporting. Native SDK correction
+disables all tools and rejects tool permissions; it does not inherit broad
+approval. Agency and text-only Copilot CLI executors do not currently guarantee
+that restriction, so they keep the rejected outcome blocked without launching
+another command, editing files or repeating publication.
 
 #### Approve a dedicated migration
 

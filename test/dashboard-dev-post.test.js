@@ -768,10 +768,16 @@ test("broad DEV approval supports every write method and any record/path only on
     "https://api.sit.example.test/items", "https://api.uat.example.test/items",
     "https://api.production.example.test/items", "https://other.api.dev.example.test/items",
     "https://api.dev.example.test.evil.invalid/items", "https://api.dev.example.test:8443/items",
-    "http://api.dev.example.test/items", "https://user@api.dev.example.test/items",
+    "http://api.dev.example.test/items",
     "https://api.dev.example.test/items#fragment"
   ]) {
     await assert.rejects(tool.handler({ ...state.args, url, method: "PUT" }), /approved DEV origins/u, url);
+  }
+  for (const url of [
+    "https://user@api.dev.example.test/items",
+    "https://user:synthetic-private-value@api.dev.example.test/items"
+  ]) {
+    await assert.rejects(tool.handler({ ...state.args, url, method: "PUT" }), /DEV write URL is sensitive or invalid/u);
   }
   for (const change of [
     { method: "GET" }, { method: "TRACE" }, { method: "put" },

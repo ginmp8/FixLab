@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { spawnSync } from "node:child_process";
 import { closeSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, relative } from "node:path";
 import { createExecutorLease } from "./executor-lease.js";
@@ -7,7 +8,7 @@ import { safeRuntimeText } from "./runtime-requests.js";
 import { configuredWorkflow } from "./workflow-policy.js";
 import { apiAuthenticationConfiguration } from "./api-authentication.js";
 import { resolveLinkedApplications } from "./linked-applications.js";
-import { validationGates } from "./validation-gates.js";
+import { validationGates, stagedLiveValidationGates } from "./validation-gates.js";
 import { persistentDevApiConfiguration } from "./dev-post.js";
 
 export { localRepository };
@@ -30,6 +31,9 @@ export const REPOSITORY_SETTING_FIELDS = [
   { key: "backendHealthUrl", label: "What is the backend's local health URL?", type: "text", when: "backendEnabled" },
   { key: "browserDirectory", label: "Where should Playwright run?", type: "text" },
   { key: "browserCommand", label: "Which command runs the browser tests?", type: "text" },
+  { key: "stagedLiveTests", label: "Run synthetic checks first, then DEV business-write validation using dashboard-owned commands?", type: "boolean" },
+  { key: "syntheticTestScript", label: "Which existing browser-package npm script runs synthetic assertions with real writes intercepted?", type: "text", when: "stagedLiveTests" },
+  { key: "businessWriteTestScript", label: "Which existing browser-package npm script tests DEV writes and independently verifies saved business state? Never use a setup-only command.", type: "text", when: "stagedLiveTests" },
   { key: "devApiEnabled", label: "Enable real DEV API reads and all writes once for this repository, without per-job permission prompts?", type: "boolean" },
   { key: "devApiOrigins", label: "Which exact DEV HTTPS API origins may React UI tests use? Separate multiple origins with commas.", type: "text", when: "devApiEnabled" },
   { key: "devApiScope", label: "What is the DEV API's full authentication scope? Never enter a token.", type: "text", when: "devApiEnabled" },
@@ -50,6 +54,9 @@ export const REPOSITORY_SETTING_FIELDS = [
   { key: "authenticationPaths", label: "Which relative authentication status paths should be checked? Separate them with commas; do not paste file contents.", type: "text", when: "authenticationRequired", unless: "apiAuthenticationEnabled" },
   { key: "environments", label: "Which non-production environments are allowed? Separate them with commas.", type: "text" },
   { key: "targetBranch", label: "Which branch should pull requests target?", type: "text" },
+  { key: "freshJobCheckout", label: "Start every new code-fix job in a fresh isolated checkout from the remote base? Preserve existing files; resumed jobs keep their checkout.", type: "boolean" },
+  { key: "syncRemote", label: "Which Git remote should new jobs fetch from?", type: "text", when: "freshJobCheckout" },
+  { key: "syncBaseBranch", label: "Which base branch should be fetched for every new code-fix job? This can differ from the PR target.", type: "text", when: "freshJobCheckout" },
   { key: "branchUserId", label: "What developer alias should own new branches?", type: "text" },
   { key: "branchPrefix", label: "Which branch prefix template should be used? Use {userId} for the alias.", type: "text" },
   { key: "idleTimeoutMinutes", label: "How many idle minutes may an executor wait? Choose 1 to 120.", type: "number", max: 120 }
@@ -59,7 +66,8 @@ const portalInRepository = (profile) => profile.browserAutomation?.mode !== "api
   (profile.browserAutomation?.apiAuthentication?.role ??
     (profile.applications?.frontend ? "portal" : "consumer")) === "portal";
 const settingFields = (apiOnly, localPortal) => REPOSITORY_SETTING_FIELDS.filter((field) =>
-  !(apiOnly && (field.key.startsWith("frontend") || field.key.startsWith("devApi"))) &&
+  !(apiOnly && (field.key.startsWith("frontend") || field.key.startsWith("devApi") ||
+    ["stagedLiveTests", "syntheticTestScript", "businessWriteTestScript"].includes(field.key))) &&
   (!field.role || field.role === (localPortal ? "portal" : "consumer")));
 const sameApiGrant = (left, right) => left && right &&
   ["repository", "origin", "method", "path"].every((key) => left[key] === right[key]) &&
@@ -120,6 +128,9 @@ export function inspectRepositorySettings(repository) {
     backendHealthUrl: b.healthUrl ?? "http://127.0.0.1:5000/health",
     browserDirectory: browser.workingDirectory ?? f.workingDirectory ?? ".",
     browserCommand: browser.testCommand ?? "npx playwright test",
+    stagedLiveTests: browser.validationPhases !== undefined,
+    syntheticTestScript: browser.validationPhases?.syntheticScript ?? "",
+    businessWriteTestScript: browser.validationPhases?.businessWriteScript ?? "",
     devApiEnabled: browser.dataSafety?.devWrite?.allowAll === true,
     devApiOrigins: (browser.dataSafety?.devWrite?.origins ?? []).join(", "),
     devApiScope: browser.dataSafety?.devWrite?.scope ?? "",
@@ -138,6 +149,10 @@ export function inspectRepositorySettings(repository) {
     environments: (Array.isArray(p.environments) ? p.environments :
       p.environments && typeof p.environments === "object" ? Object.keys(p.environments) : ["local", "dev", "sit"]).join(", "),
     targetBranch: p.pullRequests?.defaultTargetBranch ?? "main",
+    freshJobCheckout: !info.exists ||
+      (p.worktreeSetup?.mode === "isolated" && p.worktreeSetup.baseBranch !== undefined),
+    syncRemote: p.worktreeSetup?.remote ?? "origin",
+    syncBaseBranch: p.worktreeSetup?.baseBranch ?? p.pullRequests?.defaultTargetBranch ?? "main",
     branchUserId: p.pullRequests?.branchNaming?.userId ?? "",
     branchPrefix: p.pullRequests?.branchNaming?.prefixTemplate ?? "users/{userId}",
     idleTimeoutMinutes: p.validation?.agentIdleTimeoutMinutes ?? 20
@@ -205,6 +220,15 @@ function configuredProfile(root, original, values) {
   if (!/^[a-z0-9][a-z0-9._/-]{0,199}$/i.test(prefix) || prefix.includes("..")) {
     throw new Error("Use a safe branch prefix, with only the optional {userId} placeholder.");
   }
+  if (values.freshJobCheckout) {
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(values.syncRemote) ||
+        values.syncBaseBranch.startsWith("-") ||
+        spawnSync("git", ["check-ref-format", `refs/heads/${values.syncBaseBranch}`], {
+          cwd: root, windowsHide: true, timeout: 10000
+        }).status !== 0) {
+      throw new Error("Use a safe Git remote name and valid sync base branch.");
+    }
+  }
   if (original.browserAutomation?.dataSafety?.productionAllowed === true) {
     throw new Error("This editor cannot change a profile permitting production operations. Review its safety policy separately.");
   }
@@ -251,6 +275,13 @@ function configuredProfile(root, original, values) {
       branchNaming: { ...original.pullRequests?.branchNaming,
         userId: values.branchUserId, prefixTemplate: values.branchPrefix } }
   };
+  if (values.freshJobCheckout) {
+    profile.worktreeSetup = { ...original.worktreeSetup, mode: "isolated",
+      remote: values.syncRemote, baseBranch: values.syncBaseBranch };
+  } else if (original.worktreeSetup?.mode === "isolated") {
+    profile.worktreeSetup = { ...original.worktreeSetup };
+    delete profile.worktreeSetup.baseBranch;
+  }
   if (values.devApiEnabled) {
     profile.browserAutomation.dataSafety.devWrite = {
       ...original.browserAutomation?.dataSafety?.devWrite,
@@ -270,6 +301,27 @@ function configuredProfile(root, original, values) {
     };
   }
   const configured = configuredApiAuthentication(root, original, profile, values, apiOnly);
+  if (!apiOnly && values.stagedLiveTests) {
+    configured.browserAutomation.validationPhases = {
+      ...original.browserAutomation?.validationPhases,
+      syntheticScript: values.syntheticTestScript,
+      businessWriteScript: values.businessWriteTestScript
+    };
+    const phases = stagedLiveValidationGates(configured);
+    const packagePath = setupPath(setupPath(root, browserDirectory), "package.json");
+    const info = lstatSync(packagePath);
+    if (!info.isFile() || info.size > 256 * 1024) {
+      throw new Error("Staged live validation requires a bounded browser package.json.");
+    }
+    const scripts = JSON.parse(readFileSync(packagePath, "utf8")).scripts;
+    if (phases.some(gate => typeof scripts?.[gate.args[1]] !== "string" ||
+        !safeRuntimeText(scripts[gate.args[1]], 2048) || !scripts[gate.args[1]].trim())) {
+      throw new Error("Define both reviewed npm scripts in the browser package before enabling staged validation.");
+    }
+  } else if (!apiOnly) {
+    delete configured.browserAutomation.validationPhases;
+  }
+  validationGates(configured);
   if (values.devApiEnabled) { persistentDevApiConfiguration(root, configured); }
   return configured;
 }

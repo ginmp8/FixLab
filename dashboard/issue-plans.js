@@ -8,6 +8,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { apiSessionHelper } from "./api-authentication.js";
 import { setupPath } from "./repository-setup.js";
 import { configuredValidationEnvironments, validateTargetEnvironment } from "./validation-environments.js";
+import { selectedBrowserTarget } from "./browser-targets.js";
 import { spawnWindowsExecutor } from "./windows-executor.js";
 import { safeRuntimeText } from "./runtime-requests.js";
 import { claimErrorPreviewApproval, errorPreviewTimestampKey, readErrorPreviewApproval, sanitizeErrorPreview, validateErrorPreviewApproval } from "./error-preview.js";
@@ -15,7 +16,8 @@ import { claimErrorPreviewApproval, errorPreviewTimestampKey, readErrorPreviewAp
 const hash = value => createHash("sha256").update(value).digest("hex");
 const currentCompilerRevision = () => hash(Buffer.concat([
   readFileSync(fileURLToPath(import.meta.url)),
-  readFileSync(fileURLToPath(new URL("./error-preview.js", import.meta.url)))
+  readFileSync(fileURLToPath(new URL("./error-preview.js", import.meta.url))),
+  readFileSync(fileURLToPath(new URL("./browser-targets.js", import.meta.url)))
 ]));
 const compilerRevision = currentCompilerRevision();
 const guid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/iu;
@@ -223,7 +225,8 @@ function parseJson(value) {
   try { return JSON.parse(value); } catch { throw new Error("The issue plan or profile is not valid JSON."); }
 }
 
-export function issuePlanConfiguration(repository, profile, environment, allowProductionEvidence = false) {
+export function issuePlanConfiguration(repository, profile, environment, allowProductionEvidence = false,
+  browserTarget = process.env.FIXLAB_BROWSER_TARGET ?? "") {
   const selected = validateTargetEnvironment(environment, configuredValidationEnvironments(profile));
   const policies = profile.analysis?.traceQueries ?? [];
   requireValue(Array.isArray(policies) && policies.length <= 10, "analysis.traceQueries requires at most ten reviewed policies.");
@@ -263,17 +266,19 @@ export function issuePlanConfiguration(repository, profile, environment, allowPr
     const child = relative(cwd, directory);
     requireValue(child && child !== ".." && !child.startsWith(`..${sep}`) && !isAbsolute(child),
       "Generated journeys must be beneath the configured browser working directory.");
-    const url = new URL(profile.applications?.frontend?.healthUrl);
-    requireValue(["http:", "https:"].includes(url.protocol) && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname) &&
+    const target = selectedBrowserTarget(profile, browserTarget, selected, "playwright-only", repository);
+    const url = new URL(target?.url ?? profile.applications?.frontend?.healthUrl);
+    requireValue(["http:", "https:"].includes(url.protocol) && (target || ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)) &&
       !url.username && !url.password && !url.search && !url.hash && url.pathname === "/",
     "Browser issue plans require the reviewed loopback frontend origin.");
     browser = {
       environment: selected, cwd, fixture, config, directory, origin: url.origin,
-      allowDevWrites: settings.allowDevWrites === true,
+      target: target?.id ?? "local",
+      allowDevWrites: !target && settings.allowDevWrites === true,
       fixtureRevision: hash(readFileSync(fixture)), configRevision: hash(readFileSync(config)),
       dependencies: dependencies.map(file => ({ file, revision: hash(readFileSync(file)) })),
       policyRevision: hash(JSON.stringify({
-        settings, compilerRevision, environment: selected, origin: url.origin,
+        settings, compilerRevision, environment: selected, origin: url.origin, target: target?.id ?? "local",
         fixture: hash(readFileSync(fixture)), config: hash(readFileSync(config)),
         dependencies: dependencies.map(file => hash(readFileSync(file))),
         browserAutomation: profile.browserAutomation
@@ -788,11 +793,12 @@ export async function executeBrowserPlan(repository, compiled, { runner = browse
     created.push(spec);
     let configImport = relative(dirname(config), compiled.browser.config).split(sep).join("/");
     if (!configImport.startsWith(".")) { configImport = `./${configImport}`; }
-    writeFileSync(config, `import base from ${JSON.stringify(configImport)};\nexport default { ...base, testDir: ${JSON.stringify(compiled.browser.directory)}, testMatch: ${JSON.stringify(`${name}.spec.mjs`)}, outputDir: ${JSON.stringify(output)}, projects: undefined, workers: 1, retries: 0, preserveOutput: "never", use: { ...base.use, trace: "off", screenshot: "off", video: "off" } };\n`, { flag: "wx", mode: 0o600 });
+    writeFileSync(config, `import base from ${JSON.stringify(configImport)};\nexport default { ...base, webServer: ${compiled.browser.target && compiled.browser.target !== "local" ? "undefined" : "base.webServer"}, testDir: ${JSON.stringify(compiled.browser.directory)}, testMatch: ${JSON.stringify(`${name}.spec.mjs`)}, outputDir: ${JSON.stringify(output)}, projects: undefined, workers: 1, retries: 0, preserveOutput: "never", use: { ...base.use, trace: "off", screenshot: "off", video: "off" } };\n`, { flag: "wx", mode: 0o600 });
     created.push(config);
     return await runner(cli, ["test", "--config", config, "--forbid-only", "--global-timeout", "120000",
       "--reporter", fileURLToPath(new URL("../bin/issue-plan-reporter.js", import.meta.url))],
     compiled.browser.cwd, { FIXLAB_TARGET_ENVIRONMENT: compiled.browser.environment,
+      FIXLAB_BROWSER_TARGET: compiled.browser.target ?? "local",
       FIXLAB_ISSUE_DEV_WRITES: compiled.devWrites ? "1" : "0" });
   } catch (error) {
     canCleanup = error.code !== "FIXLAB_EXECUTION_NOT_QUIESCENT";

@@ -8,6 +8,7 @@ import {
   mkdtempSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   symlinkSync,
   utimesSync,
@@ -57,6 +58,10 @@ import { runValidationGate } from "../bin/validation-gate-client.js";
 import { dashboardControl, dashboardConversation } from "../mcp/dashboard-client.js";
 import { compactControlResult, conversationOperations } from "../dashboard/conversation-operations.js";
 import { runJobPreflight } from "../dashboard/preflight.js";
+import { configuredBrowserTargets, selectedBrowserTarget } from "../dashboard/browser-targets.js";
+import { auditToolEvent } from "../dashboard/execution-audit.js";
+import { createRuntimePermissionPolicy } from "../dashboard/runtime-permission-policy.js";
+import { buildDiagnosticBundle, createDiagnosticCapture, diagnosticText } from "../dashboard/diagnostic-bundle.js";
 import { ticketAutomationPlan, watchTickets } from "../dashboard/ticket-automation.js";
 
 const packageRoot = new URL("..", import.meta.url).pathname.replace(
@@ -316,6 +321,8 @@ test("authentication diagnostics classify split output without retaining private
     ["Executable doesn't exist at private-browser-path", "browser-unavailable"],
     ["ProcessSingleton: browser profile is busy", "browser-profile-busy"],
     ["AADSTS53003: private identity and challenge", "authentication-required"],
+    ["FAIL: browser identity proof at fresh-graph-proof (portal-module-network-fetch-failed).", "portal-module-unavailable"],
+    ["FAIL: browser identity proof at portal-account (portal-module-unavailable).", "portal-module-unavailable"],
     ["Error: No tests found", "configuration-error"],
     ["TimeoutError: private page locator timed out", "timeout"],
     ["Unrecognized private authentication failure", "unknown"]
@@ -790,6 +797,41 @@ test("Agency executor passes the stable Copilot agent through and keeps long pro
     resumed.args.at(-1),
     "--resume=11111111-1111-4111-8111-111111111111"
   );
+});
+
+test("private remediation profiles select Agency configuration without granting tools or changing Copilot", () => {
+  const profile = { analysis: { securityEvidence: {
+    enabled: true, remediation: { agencyProfile: "private-security" }
+  } } };
+  const options = { packageRoot, prompt: "Review the configured security finding.", sessionId: randomUUID(), profile };
+  for (const resume of [false, true]) {
+    const invocation = buildAgencyInvocation({ ...options, resume });
+    const index = invocation.args.indexOf("--profile");
+    assert.equal(invocation.args[index + 1], "private-security");
+    assert.ok(index > 0 && index < invocation.args.indexOf("--"));
+    assert.equal(invocation.args.includes("--allow-all-tools"), false);
+    assert.equal(invocation.args.includes("fixlab:fixlab"), true);
+    assert.equal(invocation.input, options.prompt);
+    assert.equal(buildCopilotInvocation({ ...options, resume }).args.includes("--profile"), false);
+  }
+  profile.analysis.securityEvidence.enabled = false;
+  assert.equal(buildAgencyInvocation(options).args.includes("--profile"), false);
+  profile.analysis.securityEvidence.enabled = true;
+  for (const agencyProfile of ["--allow-all", "../other", "private;command", "", null]) {
+    profile.analysis.securityEvidence.remediation.agencyProfile = agencyProfile;
+    assert.throws(() => buildAgencyInvocation(options), /named Agency profile/u);
+  }
+});
+
+test("CLI executors refuse tool-free report correction before launching a process", () => {
+  for (const runtime of ["agency", "copilot"]) {
+    const executor = createRuntimeExecutor({ packageRoot, runtime, native: false });
+    assert.equal(executor.supportsToolFreeReporting, false);
+    assert.throws(() => executor({
+      repository: "synthetic-repository", sessionId: randomUUID(), resume: true,
+      prompt: "Correct only the report.", reportOnly: true, toolApprovalMode: "allow-all"
+    }), error => error.executorNotStarted === true && /tool-free reporting/u.test(error.message));
+  }
 });
 
 test("local browser opener accepts only credential-free loopback URLs", async () => {
@@ -1738,20 +1780,85 @@ test("connected Copilot recovery reuses reviewed work, preserves the same job an
   }
 });
 
-for (const mode of ["fix-and-validate", "validate-only"]) {
-  test(`automatic shared-job preservation respects ${mode} and records the stash before execution`, async () => {
+test("fresh shared validation recovery preserves reviewed files before fetching the configured base", async () => {
+  const source = createGitRepository();
+  const repository = mkdtempSync(join(tmpdir(), "fixlab-validation-recovery-"));
+  const profile = validProfile({ worktreeSetup: { mode: "shared", baseBranch: "develop", refreshAllJobs: true } });
+  writeFileSync(join(source, ".github", "fixlab", "repository-profile.json"), JSON.stringify(profile));
+  git(source, ["branch", "-m", "develop"]);
+  git(source, ["add", "."]);
+  git(source, ["commit", "--quiet", "-m", "Shared validation recovery"]);
+  git(source, ["clone", "--quiet", source, repository]);
+  const branch = `users/fixlab-test/fixlab-${randomUUID()}`;
+  git(repository, ["switch", "--quiet", "-c", branch]);
+  const previousCommit = git(repository, ["rev-parse", "HEAD"]);
+  writeFileSync(join(repository, "pending.ts"), "export const pending = true;\n");
+  let executions = 0;
+  const { dashboard, url } = await startDashboard(repository, () => {
+    executions++;
+    return { completion: new Promise(() => {}) };
+  });
+  const post = (path, body) => jsonRequest(url, path, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body)
+  });
+  try {
+    const blocked = await post("/api/jobs", { request: "Validate a fresh base.", mode: "validate-only" });
+    assert.equal(blocked.body.job.status, "blocked", blocked.body.job.error);
+    assert.equal(executions, 0);
+    const state = (await jsonRequest(url, "/api/conversation")).body;
+    assert.equal(state.question.kind, "workspace");
+    writeFileSync(join(source, "upstream.ts"), "export const upstream = true;\n");
+    git(source, ["add", "upstream.ts"]);
+    git(source, ["commit", "--quiet", "-m", "Advance reviewed base"]);
+    const fresh = await post("/api/jobs/restart", {
+      jobId: blocked.body.job.id, confirmed: true, instanceId: state.instanceId,
+      repository: realpathSync(repository), workspaceRecovery: state.workspaceReview
+    });
+    assert.equal(fresh.response.status, 202, fresh.body.error);
+    assert.notEqual(fresh.body.job.id, blocked.body.job.id);
+    assert.equal(fresh.body.job.mode, "validate-only");
+    assert.equal(fresh.body.job.sharedWorkspace.baseCommit, git(source, ["rev-parse", "HEAD"]));
+    assert.equal(git(repository, ["show", `${fresh.body.workspaceStash.stashRef}^3:pending.ts`]), "export const pending = true;");
+    assert.equal(existsSync(join(repository, "pending.ts")), false);
+    assert.equal(git(repository, ["rev-parse", branch]), previousCommit);
+    assert.equal(executions, 1);
+  } finally {
+    await dashboard.close();
+    rmSync(repository, { recursive: true, force: true });
+    rmSync(source, { recursive: true, force: true });
+  }
+});
+
+for (const refreshAllJobs of [false, true]) {
+for (const mode of ["fix-and-validate", "validate-only", "playwright-only"]) {
+  test(`automatic shared-job preservation respects ${mode} with refreshAllJobs=${refreshAllJobs}`, async () => {
     const source = createGitRepository();
     const repository = mkdtempSync(join(tmpdir(), "fixlab-auto-stash-server-"));
-    const profile = validProfile({ worktreeSetup: { mode: "shared", baseBranch: "develop", autoStash: true } });
+    const baseBranch = refreshAllJobs ? "main" : "develop";
+    const profile = validProfile({ worktreeSetup: {
+      mode: "shared", autoStash: true, refreshAllJobs,
+      ...(refreshAllJobs ? {} : { baseBranch })
+    } });
+    profile.pullRequests.defaultTargetBranch = baseBranch;
     writeFileSync(join(source, ".github", "fixlab", "repository-profile.json"), JSON.stringify(profile));
-    git(source, ["branch", "-m", "develop"]);
+    git(source, ["branch", "-m", baseBranch]);
     git(source, ["add", "."]);
     git(source, ["commit", "--quiet", "-m", "shared automatic preservation profile"]);
     git(source, ["clone", "--quiet", source, repository]);
+    writeFileSync(join(source, "upstream.ts"), "export const upstream = true;\n");
+    git(source, ["add", "upstream.ts"]);
+    git(source, ["commit", "--quiet", "-m", "advance configured base"]);
     writeFileSync(join(repository, "pending.ts"), "export const pending = true;\n");
     let executions = 0;
+    let observed;
     const current = await startDashboard(repository, () => {
       executions++;
+      observed = {
+        branch: git(repository, ["branch", "--show-current"]),
+        head: git(repository, ["rev-parse", "HEAD"]),
+        pending: existsSync(join(repository, "pending.ts")),
+        upstream: existsSync(join(repository, "upstream.ts"))
+      };
       let finish;
       return { completion: new Promise((resolve) => { finish = resolve; }),
         terminate() { finish({ code: null, signal: "SIGTERM" }); } };
@@ -1764,14 +1871,24 @@ for (const mode of ["fix-and-validate", "validate-only"]) {
       assert.equal(created.response.status, 202, created.body.error);
       assert.equal(executions, 1, created.body.job.error);
       const job = created.body.job;
-      if (mode === "fix-and-validate") {
+      if (mode === "fix-and-validate" || refreshAllJobs) {
+        assert.ok(job.sharedWorkspace, "Shared checkout must be acquired before execution.");
         assert.equal(job.sharedWorkspace.branch, `users/fixlab-test/fixlab-${job.id}`);
+        assert.equal(job.sharedWorkspace.baseBranch, baseBranch);
+        assert.equal(job.sharedWorkspace.baseCommit, git(source, ["rev-parse", "HEAD"]));
+        assert.deepEqual(observed, {
+          branch: job.sharedWorkspace.branch, head: job.sharedWorkspace.baseCommit,
+          pending: false, upstream: true
+        });
         assert.match(job.workspaceStash.stashRef, /^[a-f0-9]{40,64}$/u);
         assert.equal(git(repository, ["show", `${job.workspaceStash.stashRef}^3:pending.ts`]), "export const pending = true;");
         assert.equal(existsSync(join(repository, "pending.ts")), false);
       } else {
+        assert.equal(job.sharedWorkspace, null);
         assert.equal(job.workspaceStash, null);
-        assert.equal(git(repository, ["branch", "--show-current"]), "develop");
+        assert.equal(observed.branch, baseBranch);
+        assert.equal(observed.pending, true);
+        assert.equal(observed.upstream, false);
         assert.equal(git(repository, ["stash", "list"]), "");
         assert.equal(existsSync(join(repository, "pending.ts")), true);
       }
@@ -1781,6 +1898,7 @@ for (const mode of ["fix-and-validate", "validate-only"]) {
       rmSync(source, { recursive: true, force: true });
     }
   });
+}
 }
 
 test("connected control starts scoped browser jobs, manages the queue and stops only the owned execution", async () => {
@@ -1983,11 +2101,12 @@ test("operation summaries omit logs, browser state, credentials and binary artif
   });
 });
 
-test("shared dashboard jobs refresh develop, reuse one checkout and reacquire held branches after restart", async () => {
+for (const mode of ["fix-and-validate", "validate-only", "playwright-only"]) {
+test(`shared dashboard ${mode} jobs refresh develop and reacquire held branches after restart`, async () => {
   const source = createGitRepository();
   const repository = mkdtempSync(join(tmpdir(), "fixlab-shared-dashboard-"));
   const executions = [];
-  const profile = validProfile({ worktreeSetup: { mode: "shared", baseBranch: "develop" } });
+  const profile = validProfile({ worktreeSetup: { mode: "shared", baseBranch: "develop", refreshAllJobs: true } });
   writeFileSync(join(source, ".github", "fixlab", "repository-profile.json"), JSON.stringify(profile));
   git(source, ["branch", "-m", "develop"]);
   git(source, ["add", "."]);
@@ -2016,7 +2135,7 @@ test("shared dashboard jobs refresh develop, reuse one checkout and reacquire he
     execution.finish({ code: 0 });
   };
   try {
-    const first = await requestJson("/api/jobs", { request: "First shared fix.", mode: "fix-and-validate" });
+    const first = await requestJson("/api/jobs", { request: "First shared fix.", mode });
     assert.equal(first.response.status, 202);
     const firstId = first.body.job.id;
     const firstBranch = first.body.job.sharedWorkspace.branch;
@@ -2032,7 +2151,7 @@ test("shared dashboard jobs refresh develop, reuse one checkout and reacquire he
     writeFileSync(join(source, "upstream.txt"), "fresh develop");
     git(source, ["add", "upstream.txt"]);
     git(source, ["commit", "--quiet", "-m", "advance develop"]);
-    const second = await requestJson("/api/jobs", { request: "Second independent fix.", mode: "fix-and-validate" });
+    const second = await requestJson("/api/jobs", { request: "Second independent fix.", mode });
     assert.equal(second.response.status, 202);
     assert.notEqual(second.body.job.sharedWorkspace.branch, firstBranch);
     assert.equal(second.body.job.sharedWorkspace.baseCommit, git(source, ["rev-parse", "HEAD"]));
@@ -2062,6 +2181,98 @@ test("shared dashboard jobs refresh develop, reuse one checkout and reacquire he
     assert.equal(restarted.body.job.sharedWorkspace.baseCommit, git(source, ["rev-parse", "HEAD"]));
     assert.equal(executions[3].input.resume, false);
     assert.equal(existsSync(join(repository, "first-fix.txt")), false);
+  } finally {
+    await current.dashboard.close();
+    rmSync(repository, { recursive: true, force: true });
+    rmSync(source, { recursive: true, force: true });
+  }
+});
+}
+
+test("shared job admission accepts only its verified automatic commit-pin transition", async () => {
+  const source = createGitRepository();
+  const repository = mkdtempSync(join(tmpdir(), "fixlab-shared-commit-pin-"));
+  const relativeProfile = ".github/fixlab/repository-profile.json";
+  writeFileSync(join(source, ".gitignore"), `${relativeProfile}\n`);
+  git(source, ["rm", "--cached", relativeProfile]);
+  git(source, ["branch", "-m", "develop"]);
+  git(source, ["add", ".gitignore"]);
+  git(source, ["commit", "--quiet", "-m", "Keep runner configuration local"]);
+  git(source, ["clone", "--quiet", source, repository]);
+  const admittedCommit = git(repository, ["rev-parse", "HEAD"]);
+  const profile = validProfile({
+    worktreeSetup: { mode: "shared", baseBranch: "develop", bindExpectedCommit: true },
+    validation: { expectedCommit: admittedCommit }
+  });
+  const profilePath = join(repository, relativeProfile);
+  mkdirSync(dirname(profilePath), { recursive: true });
+  writeFileSync(profilePath, JSON.stringify(profile));
+  writeFileSync(join(source, "upstream.txt"), "Advanced reviewed base");
+  git(source, ["add", "upstream.txt"]);
+  git(source, ["commit", "--quiet", "-m", "Advance base"]);
+  const expectedCommit = git(source, ["rev-parse", "HEAD"]);
+  let launches = 0;
+  const executions = [];
+  const executor = input => {
+    launches += 1;
+    let finish;
+    const completion = new Promise(resolve => { finish = resolve; });
+    executions.push({ input, finish });
+    return { completion, terminate() {} };
+  };
+  let current = await startDashboard(repository, executor);
+  const post = (path, body) => jsonRequest(current.url, path, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body)
+  });
+  try {
+    const first = await post("/api/jobs", {
+      request: "Prepare the shared checkout with its current commit pin.", mode: "fix-and-validate"
+    });
+    assert.equal(first.response.status, 202, JSON.stringify(first.body));
+    assert.equal(first.body.job.status, "running", first.body.job.error);
+    assert.equal(launches, 1);
+    assert.notEqual(expectedCommit, admittedCommit);
+    assert.equal(JSON.parse(readFileSync(profilePath)).validation.expectedCommit, expectedCommit);
+    const holdCurrent = async () => {
+      const execution = executions.at(-1);
+      execution.input.onOutput("stdout", "FIXLAB_STAGE|intake|blocked|Retain this job.\n");
+      execution.finish({ code: 0 });
+      for (let attempt = 0; attempt < 100 && existsSync(join(repository, ".git", "fixlab", "executor-lease")); attempt += 1) {
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      const state = (await jsonRequest(current.url, "/api/job")).body;
+      assert.equal((await post("/api/jobs/hold", { jobId: state.job.id })).response.status, 202);
+    };
+    await holdCurrent();
+    writeFileSync(join(source, "upstream.txt"), "Another legitimate base advance");
+    git(source, ["add", "upstream.txt"]);
+    git(source, ["commit", "--quiet", "-m", "Advance base for another job"]);
+    const second = await post("/api/jobs", {
+      request: "Prepare another commit-bound shared job.", mode: "fix-and-validate"
+    });
+    assert.equal(second.body.job.status, "running", second.body.job.error);
+    await holdCurrent();
+    await current.dashboard.close();
+    current = await startDashboard(repository, executor);
+    const resumed = await post("/api/jobs/resume", { jobId: first.body.job.id });
+    assert.equal(resumed.response.status, 202, JSON.stringify(resumed.body));
+    assert.equal(resumed.body.job.status, "running", resumed.body.job.error);
+    assert.equal(git(repository, ["rev-parse", "HEAD"]), expectedCommit);
+    assert.equal(launches, 3, "Verified pin changes by another job must not invalidate held-job admission.");
+    const queued = await post("/api/jobs", {
+      request: "Preserve the rest of the reviewed configuration.", mode: "fix-and-validate"
+    });
+    assert.equal(queued.body.queued, true);
+    const changed = JSON.parse(readFileSync(profilePath));
+    changed.name = "Unreviewed configuration change";
+    writeFileSync(profilePath, JSON.stringify(changed));
+    await post("/api/job/stop", {});
+    await post("/api/job/dismiss", {});
+    const state = (await jsonRequest(current.url, "/api/job")).body;
+    assert.equal(state.job.id, queued.body.queuedJob.id);
+    assert.equal(state.job.status, "failed");
+    assert.match(state.job.error, /profile changed.*new.*reviewed job/iu);
+    assert.equal(launches, 3, "Commit rebinding must not authorize other profile changes.");
   } finally {
     await current.dashboard.close();
     rmSync(repository, { recursive: true, force: true });
@@ -2864,6 +3075,241 @@ test("POST checkbox write consent is origin-bound, job-scoped and never recovere
   }
 });
 
+test("recovery questions expose recorded stage blockers without granting execution or leaking values", async () => {
+  const repository = createGitRepository();
+  let launches = 0;
+  const executor = () => {
+    launches += 1;
+    return { completion: Promise.resolve({ code: 1 }), terminate() {} };
+  };
+  let running = await startDashboard(repository, executor, undefined, { runtime: "copilot" });
+  try {
+    const created = await jsonRequest(running.url, "/api/jobs", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ request: "Retain the stopped-job blocker.", mode: "validate-only" })
+    });
+    assert.equal(created.response.status, 202);
+    await running.dashboard.close();
+    const historyPath = join(dirname(createCacheContext(repository).cachePath), "dashboard-jobs.json");
+    const history = JSON.parse(readFileSync(historyPath, "utf8"));
+    const saved = history.jobs.find(job => job.id === created.body.job.id);
+    saved.status = "blocked";
+    saved.stages.review = { status: "blocked", message: "Fresh source-edit review is required before applying the proposal." };
+    saved.stages.fix = { status: "blocked", message: "AccountKey='synthetic-private-value'" };
+    for (const error of [null, "A specific stopped-job error."]) {
+      saved.error = error;
+      writeFileSync(historyPath, JSON.stringify(history));
+      running = await startDashboard(repository, executor, undefined, { runtime: "copilot" });
+      const conversation = (await jsonRequest(running.url, "/api/conversation")).body;
+      assert.equal(conversation.question.kind, "recovery");
+      if (error) { assert.equal(conversation.question.message, error); }
+      else {
+        assert.match(conversation.question.message, /review: Fresh source-edit review is required/u);
+        assert.doesNotMatch(conversation.question.message, /Choose how to continue/u);
+      }
+      assert.doesNotMatch(JSON.stringify(conversation), /synthetic-private-value/u);
+      assert.equal(conversation.job.permissionRequest, null);
+      assert.deepEqual(conversation.job.runtimeDirectoryGrants, []);
+      assert.equal(launches, 1, "Reading a blocker must not launch or resume an executor.");
+      await running.dashboard.close();
+    }
+  } finally {
+    await running.dashboard.close();
+    rmSync(repository, { recursive: true, force: true });
+  }
+});
+
+test("fresh restarts bind the current reviewed profile without reusing stale admission metadata", async () => {
+  const repository = createGitRepository();
+  let launches = 0;
+  const running = await startDashboard(repository, () => {
+    launches += 1;
+    return { completion: Promise.resolve({ code: 1 }), terminate() {} };
+  });
+  try {
+    const created = await jsonRequest(running.url, "/api/jobs", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ request: "Restart with the newly reviewed configuration.",
+        mode: "validate-only", targetEnvironment: "dev" })
+    });
+    assert.equal(created.response.status, 202);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const path = join(repository, ".github", "fixlab", "repository-profile.json");
+    const profile = JSON.parse(readFileSync(path, "utf8"));
+    profile.name = "Newly reviewed fixture configuration";
+    writeFileSync(path, JSON.stringify(profile));
+    const restarted = await jsonRequest(running.url, "/api/jobs/restart", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ jobId: created.body.job.id })
+    });
+    assert.equal(restarted.response.status, 202, JSON.stringify(restarted.body));
+    assert.equal(launches, 2, "A fresh restart must not inherit the previous profile hash.");
+    assert.notEqual(restarted.body.restartedJob.id, created.body.job.id);
+  } finally {
+    await running.dashboard.close();
+    rmSync(repository, { recursive: true, force: true });
+  }
+});
+
+test("queued jobs retain their reviewed profile across phase changes and dashboard recovery", async () => {
+  for (const initiallyStaged of [false, true]) {
+    const repository = createGitRepository();
+    const profile = validProfile({ environments: ["dev"] });
+    const phases = { syntheticScript: "test:synthetic", businessWriteScript: "test:business" };
+    if (initiallyStaged) { profile.browserAutomation.validationPhases = phases; }
+    writeFileSync(join(repository, "package.json"), JSON.stringify({
+      scripts: { "test:synthetic": "node -e \"process.exit(0)\"",
+        "test:business": "node -e \"process.exit(0)\"",
+        "test:changed": "node -e \"process.exit(0)\"" }
+    }));
+    const profilePath = join(repository, ".github", "fixlab", "repository-profile.json");
+    writeFileSync(profilePath, JSON.stringify(profile));
+    let launches = 0;
+    const executor = () => {
+      launches += 1;
+      return { completion: Promise.resolve({ code: 1 }), terminate() {} };
+    };
+    let running = await startDashboard(repository, executor);
+    try {
+      const post = () => jsonRequest(running.url, "/api/jobs", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ request: "Use only the reviewed phases.", mode: "validate-only",
+          allowPostRequests: false, ...(initiallyStaged ? { targetEnvironment: "dev" } : {}) })
+      });
+      assert.equal((await post()).response.status, 202);
+      await new Promise(resolve => setTimeout(resolve, 0));
+      const queued = await post();
+      assert.equal(queued.body.queued, true, JSON.stringify(queued.body));
+      profile.browserAutomation.validationPhases = { ...phases,
+        businessWriteScript: initiallyStaged ? "test:changed" : phases.businessWriteScript };
+      writeFileSync(profilePath, JSON.stringify(profile));
+      if (initiallyStaged) {
+        await running.dashboard.close();
+        running = await startDashboard(repository, executor);
+      }
+      const dismissed = await jsonRequest(running.url, "/api/job/dismiss", { method: "POST" });
+      assert.equal(dismissed.response.status, 202, JSON.stringify(dismissed.body));
+      const status = (await jsonRequest(running.url, "/api/job")).body;
+      assert.equal(launches, 1, "A changed phase contract must not launch the queued executor.");
+      assert.equal(status.job.status, "failed");
+      assert.match(status.job.error, /profile changed.*new.*reviewed job/iu);
+    } finally {
+      await running.dashboard.close();
+      rmSync(repository, { recursive: true, force: true });
+    }
+  }
+});
+
+test("business writes require a durable dashboard history destination before dispatch", async () => {
+  const repository = createRepository();
+  const profile = validProfile({ environments: ["dev"] });
+  profile.browserAutomation.validationPhases = {
+    syntheticScript: "test:synthetic", businessWriteScript: "test:business"
+  };
+  profile.browserAutomation.testSynthesis.defaultDataSource = "non-production-approved";
+  profile.browserAutomation.testSynthesis.mutationMode = "approved-write";
+  profile.browserAutomation.dataSafety.devWrite = {
+    allowAll: true, origins: ["https://api.dev.example.test"],
+    scope: "api://fixture/write", sessionHelper: "session.mjs"
+  };
+  writeFileSync(join(repository, "session.mjs"), "throw new Error('No authentication in this fixture');");
+  writeFileSync(join(repository, "package.json"), JSON.stringify({ scripts: {
+    "test:synthetic": "node -e \"process.exit(0)\"",
+    "test:business": "node -e \"require('node:fs').writeFileSync('unexpected-business-start.txt','started')\""
+  } }));
+  writeFileSync(join(repository, ".github", "fixlab", "repository-profile.json"), JSON.stringify(profile));
+  const running = await startDashboard(repository, () => ({ completion: new Promise(() => {}) }));
+  try {
+    git(repository, ["init", "--quiet"]);
+    git(repository, ["config", "user.email", "fixlab@example.invalid"]);
+    git(repository, ["config", "user.name", "FixLab Test"]);
+    git(repository, ["add", "."]);
+    git(repository, ["commit", "--quiet", "-m", "Initialize after dashboard startup"]);
+    const created = await jsonRequest(running.url, "/api/jobs", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ request: "Validate only fixture commands.", mode: "playwright-only",
+        targetEnvironment: "dev" })
+    });
+    assert.equal(created.response.status, 202, created.body.error);
+    const gate = gateId => jsonRequest(running.url, "/api/validation/run", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ jobId: created.body.job.id, gateId, repository })
+    });
+    const synthetic = await gate("live-synthetic");
+    assert.equal(synthetic.response.status, 200, JSON.stringify(synthetic.body));
+    assert.equal(synthetic.body.status, 0, synthetic.body.summary);
+    const business = await gate("live-business-write");
+    assert.equal(business.response.status, 400, JSON.stringify(business.body));
+    assert.match(business.body.error, /durably recorded in dashboard history/u);
+    assert.equal(existsSync(join(repository, "unexpected-business-start.txt")), false);
+    assert.equal((await gate("live-business-write")).response.status, 400,
+      "An uncertain recorded attempt must never be retried.");
+  } finally {
+    await running.dashboard.close();
+    rmSync(repository, { recursive: true, force: true });
+  }
+});
+
+test("staged job admission requires explicit DEV rather than the single-environment fallback", async () => {
+  const repository = createGitRepository();
+  const profile = validProfile({ environments: ["dev"] });
+  profile.browserAutomation.validationPhases = {
+    syntheticScript: "test:synthetic", businessWriteScript: "test:business"
+  };
+  profile.browserAutomation.testSynthesis.defaultDataSource = "non-production-approved";
+  profile.browserAutomation.testSynthesis.mutationMode = "approved-write";
+  profile.browserAutomation.dataSafety.devWrite = {
+    allowAll: true, origins: ["https://api.dev.example.test"],
+    scope: "api://fixture/write", sessionHelper: "session.mjs"
+  };
+  writeFileSync(join(repository, "session.mjs"), "throw new Error('Admission must not authenticate');");
+  writeFileSync(join(repository, "package.json"), JSON.stringify({
+    scripts: { "test:synthetic": "node synthetic.mjs", "test:business": "node business.mjs" }
+  }));
+  const profilePath = join(repository, ".github", "fixlab", "repository-profile.json");
+  writeFileSync(profilePath, JSON.stringify(profile));
+  const launches = [];
+  const running = await startDashboard(repository, input => {
+    launches.push(input);
+    return { completion: new Promise(() => {}) };
+  });
+  try {
+    const post = changes => jsonRequest(running.url, "/api/jobs", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ request: "Validate configured phases.", mode: "validate-only",
+        allowPostRequests: false, ...changes })
+    });
+    for (const targetEnvironment of [undefined, "", null]) {
+      const rejected = await post({ targetEnvironment });
+      assert.equal(rejected.response.status, 400, rejected.body.error);
+      assert.equal(launches.length, 0);
+    }
+    const deferred = await post({ skipLiveTests: true, mode: "fix-and-validate" });
+    assert.equal(deferred.response.status, 202, deferred.body.error);
+    assert.equal(launches.length, 1, JSON.stringify(deferred.body));
+    for (const gateId of ["live-synthetic", "live-business-write"]) {
+      const blocked = await jsonRequest(running.url, "/api/validation/run", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ jobId: deferred.body.job.id, gateId, repository })
+      });
+      assert.equal(blocked.response.status, 400, JSON.stringify(blocked.body));
+      assert.match(blocked.body.error, /explicit DEV/u);
+    }
+    const explicit = await post({ targetEnvironment: "dev" });
+    assert.equal(explicit.response.status, 202, explicit.body.error);
+    assert.equal(explicit.body.queuedJob.targetEnvironment, "dev");
+    const codeOnly = await post({ deferValidation: true, mode: "fix-and-validate" });
+    assert.equal(codeOnly.response.status, 202, codeOnly.body.error);
+    delete profile.browserAutomation.validationPhases;
+    writeFileSync(profilePath, JSON.stringify(profile));
+    const ordinary = await post({});
+    assert.equal(ordinary.response.status, 202, ordinary.body.error);
+  } finally {
+    await running.dashboard.close();
+    rmSync(repository, { recursive: true, force: true });
+  }
+});
+
 for (const [environment, pathScoped] of [["dev", false], ["ppe", false], ["dev", true]]) {
 test(`${environment.toUpperCase()} ${pathScoped ? "path-scoped " : ""}write checkbox requires fresh native loopback consent and loses broad approval on hold/recovery`, async () => {
   const repository = createGitRepository();
@@ -3314,7 +3760,7 @@ test("native executor forwards budget/protected-path configuration and retains b
   writeFileSync(join(runtime, "dashboard", "copilot-session.js"), `
 process.stdin.once("data", (chunk) => {
   const config = JSON.parse(chunk.toString());
-  const valid = config.inputTokenLimit === 100 &&
+  const valid = config.inputTokenLimit === 100 && config.reportOnly === true &&
     config.targetEnvironment === "dev" &&
     process.env.FIXLAB_DEV_API_ENVIRONMENT === "dev" &&
     process.env.FIXLAB_DEV_API_MUTATION_MODE === "none" &&
@@ -3330,6 +3776,13 @@ process.stdin.once("data", (chunk) => {
     config.postWriteApproval.revision === "a".repeat(64) &&
     config.protectedPaths.length === 1 && config.protectedPaths[0].endsWith("session.js");
   process.stdout.write(JSON.stringify({
+    type: "audit", event: {
+      id: "b".repeat(32), timestamp: new Date().toISOString(), phase: "started",
+      tool: "powershell", status: "running", paths: [], committedEdits: false,
+      command: "npm test", detailsOmitted: true
+    }
+  }) + "\\n");
+  process.stdout.write(JSON.stringify({
     type: "usage", usage: { inputTokens: 110, cachedInputTokens: 90, cacheWriteTokens: 20, outputTokens: 5 }
   }) + "\\n");
   process.stdout.write(JSON.stringify({
@@ -3341,15 +3794,17 @@ setInterval(() => {}, 1000);
 `);
   let handle;
   const usage = [];
+  const audit = [];
   t.signal.addEventListener("abort", () => handle?.terminate(), { once: true });
   try {
     handle = createCopilotExecutor({ packageRoot: runtime })({
-      repository, sessionId, prompt: "Synthetic owned budget protocol.", targetEnvironment: "dev",
+      repository, sessionId, prompt: "Synthetic owned budget protocol.", targetEnvironment: "dev", reportOnly: true,
       testMutationMode: "none", selectedTestMutationMode: "none",
       postWriteApproval: { jobId: sessionId, environment: "dev", revision: "a".repeat(64), mode: "dev-origin" },
       fileAccess: { mode: "source-read-write", repository: realpathSync.native(repository), jobId: sessionId },
       inputTokenLimit: 100, protectedPaths: [join(repository, "session.js")],
       onUsage(value) { usage.push(value); },
+      onAudit(value) { audit.push(value); },
       onOutput() {}
     });
     const result = await handle.completion;
@@ -3357,6 +3812,7 @@ setInterval(() => {}, 1000);
     assert.match(result.error.message, /Synthetic input-token ceiling/);
     assert.equal(handle.hasStopped(), true);
     assert.equal(usage[0].inputTokens, 110);
+    assert.equal(audit[0].command, "npm test");
   } finally {
     if (handle && !handle.hasStopped()) {
       handle.terminate();
@@ -3438,6 +3894,8 @@ for (const [mode, selection] of [
 test("live native prompts require current instance/job/request, exact browser origin and confirmation", async () => {
   const repository = createGitRepository();
   const id = randomUUID();
+  const allToolsId = randomUUID();
+  const questionId = randomUUID();
   let bridge;
   let launches = 0;
   const sent = [];
@@ -3446,7 +3904,20 @@ test("live native prompts require current instance/job/request, exact browser or
     assert.match(prompt, /Native dashboard interaction replaces the exit-and-resume instruction/);
     assert.match(prompt, /use ask_user with clear safe choices/);
     bridge = createRuntimeRequestBridge({
-      send: (message) => sent.push(message),
+      send: (message) => {
+        sent.push(message);
+        if (message.id === id && message.action === "allow") {
+          bridge.receive({
+            ...runtimePermissionPrompt({ kind: "shell", fullCommandText: "npm test" }),
+            id: allToolsId, canAllowAll: true
+          });
+        } else if (message.id === allToolsId && message.action === "allow") {
+          bridge.receive({
+            ...runtimeQuestionPrompt({ question: "Ephemeral native question marker", choices: ["Continue", "Cancel"] }),
+            id: questionId
+          });
+        }
+      },
       onChange: onRuntimeRequests
     });
     bridge.receive({ ...runtimePermissionPrompt({ kind: "shell", fullCommandText: "npm test" }), id });
@@ -3508,20 +3979,10 @@ test("live native prompts require current instance/job/request, exact browser or
     assert.equal(sent[0].action, "allow");
     assert.equal((await post(valid)).response.status, 409);
     assert.equal(launches, 1, "responding continues the same live executor");
-    const allToolsId = randomUUID();
-    bridge.receive({
-      ...runtimePermissionPrompt({ kind: "shell", fullCommandText: "npm test" }),
-      id: allToolsId, canAllowAll: true
-    });
     const allowed = await post({ ...valid, requestId: allToolsId, scope: "all-tools" });
     assert.equal(allowed.response.status, 200, allowed.body.error);
     assert.equal(allowed.body.job.toolApprovalMode, "allow-all");
     assert.equal(sent.at(-1).scope, "all-tools");
-    const questionId = randomUUID();
-    bridge.receive({
-      ...runtimeQuestionPrompt({ question: "Ephemeral native question marker", choices: ["Continue", "Cancel"] }),
-      id: questionId
-    });
     await jsonRequest(url, "/api/status");
     const statusText = readFileSync(join(dirname(createCacheContext(repository).cachePath), "dashboard-jobs.json"), "utf8");
     assert.doesNotMatch(statusText, /Ephemeral native question marker|fullCommandText|runtimeRequests/);
@@ -4582,6 +5043,774 @@ test("browser-only jobs pass their scope into preflight and do not require an un
     assert.match(prompt, /selected environment/);
     assert.equal(result.body.job.sharedWorkspace, null);
     assert.equal(result.body.job.validation.gates.length, 0);
+  } finally {
+    await dashboard.close();
+    rmSync(repository, { recursive: true, force: true });
+  }
+});
+
+for (const browserTarget of ["", "hosted-dev"]) {
+test(`session startup protects every browser target before native reads and audit capture (${browserTarget || "local"})`, async () => {
+  const repository = createGitRepository();
+  const profile = validProfile();
+  const stateFiles = ["local-session.js", "hosted-session.js"];
+  profile.browserAutomation.authentication.statusPaths = [stateFiles[0]];
+  profile.browserAutomation.targets = {
+    "hosted-dev": { environment: "dev", url: "https://portal.dev.example.test/",
+      statusPaths: [stateFiles[1]] }
+  };
+  profile.browserAutomation.testSynthesis.defaultDataSource = "non-production-read-only";
+  profile.browserAutomation.testSynthesis.mutationMode = "none";
+  writeFileSync(join(repository, ".github", "fixlab", "repository-profile.json"), JSON.stringify(profile));
+  for (const file of stateFiles) {
+    writeFileSync(join(repository, file), "export const syntheticState = true;\n");
+  }
+  writeFileSync(join(repository, "ordinary.js"), "export const ordinary = true;\n");
+  let launches = 0;
+  const { dashboard, url } = await startDashboard(repository, input => {
+    launches++;
+    const policy = createRuntimePermissionPolicy(repository, input.protectedPaths, input.fileAccess);
+    assert.equal(policy.allows({ kind: "read", path: join(repository, "ordinary.js") }, { canApprove: true }), true);
+    for (const [index, file] of stateFiles.entries()) {
+      assert.equal(policy.allows({ kind: "read", path: join(repository, file) }, { canApprove: true }), false,
+        "Routine source consent must not allow any target's browser state.");
+      input.onAudit(auditToolEvent({ type: "tool.execution_start", data: {
+        toolCallId: `state-${index}`, toolName: "view", arguments: { path: join(repository, file) }
+      } }, repository, input.protectedPaths));
+    }
+    return { completion: new Promise(() => {}) };
+  }, undefined, { runtime: "copilot" });
+  try {
+    const created = await jsonRequest(url, "/api/jobs", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ request: "Inspect ordinary source without reading browser state.",
+        mode: browserTarget ? "playwright-only" : "validate-only", browserTarget,
+        targetEnvironment: "dev", routineFileAccess: true })
+    });
+    assert.equal(created.response.status, 202, created.body.error);
+    assert.equal(created.body.job.status, "running", created.body.job.error);
+    assert.equal(launches, 1);
+    const snapshot = readFileSync(join(dirname(createCacheContext(repository).cachePath), "dashboard-jobs.json"), "utf8");
+    assert.doesNotMatch(snapshot, /(?:local|hosted)-session\.js/);
+    const state = (await jsonRequest(url, "/api/status")).body;
+    const audit = await jsonRequest(url, `/api/job/audit?jobId=${state.job.id}&instanceId=${state.instanceId}`);
+    assert.equal(audit.response.status, 200, audit.body.error);
+    assert.equal(audit.body.events.length, stateFiles.length);
+    assert.ok(audit.body.events.every(event => event.paths.length === 0));
+  } finally {
+    await dashboard.close();
+    rmSync(repository, { recursive: true, force: true });
+  }
+});
+}
+
+test("job audit trail is read-only, identity-bound and retained across dashboard restart without replay", async () => {
+  const repository = createGitRepository();
+  let launches = 0;
+  const executor = input => {
+    launches += 1;
+    assert.equal(input.diagnostics, false);
+    for (const event of [
+      { type: "tool.execution_start", data: { toolCallId: "source-read", toolName: "view",
+        arguments: { path: join(repository, "src", "example.js") } } },
+      { type: "tool.execution_complete", data: { toolCallId: "source-read", success: true,
+        result: { content: "private-source-sentinel" } } }
+    ]) { input.onAudit(auditToolEvent(event, repository)); }
+    return { completion: new Promise(() => {}) };
+  };
+  const first = await startDashboard(repository, executor);
+  let second;
+  try {
+    const created = await jsonRequest(first.url, "/api/jobs", { method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ request: "Inspect a synthetic source file.", mode: "validate-only" }) });
+    assert.equal(created.response.status, 202, created.body.error);
+    const conversation = (await jsonRequest(first.url, "/api/conversation")).body;
+    const link = new URL(conversation.job.auditTrailUrl);
+    assert.equal(link.searchParams.get("auditJobId"), created.body.job.id);
+    const query = `/api/job/audit?jobId=${created.body.job.id}&instanceId=${conversation.instanceId}`;
+    const audit = await jsonRequest(first.url, query);
+    assert.equal(audit.response.status, 200, audit.body.error);
+    assert.equal(audit.body.events.length, 2);
+    assert.equal(audit.body.events[1].tool, "view");
+    assert.equal((await jsonRequest(first.url,
+      `/api/job/diagnostics?jobId=${created.body.job.id}&instanceId=${conversation.instanceId}`)).response.status, 404);
+    assert.equal(existsSync(join(repository, ".git", "fixlab", "diagnostics")), false);
+    assert.doesNotMatch(JSON.stringify(audit.body), /private-source-sentinel/);
+    assert.equal(launches, 1, "viewing audit never executes or resumes work");
+    const unknown = await jsonRequest(first.url, `/api/job/audit?jobId=${randomUUID()}&instanceId=${conversation.instanceId}`);
+    assert.equal(unknown.response.status, 404);
+    mkdirSync(join(repository, "moved-source"));
+    symlinkSync(join(repository, "moved-source"), join(repository, "src"), process.platform === "win32" ? "junction" : "dir");
+    const changedPaths = await jsonRequest(first.url, query);
+    assert.equal(changedPaths.response.status, 200);
+    assert.deepEqual(changedPaths.body.events[0].paths, []);
+    await first.dashboard.close();
+    second = await startDashboard(repository, executor);
+    assert.equal((await jsonRequest(second.url, query)).response.status, 409);
+    const fresh = (await jsonRequest(second.url, "/api/conversation")).body;
+    const restored = await jsonRequest(second.url, `/api/job/audit?jobId=${created.body.job.id}&instanceId=${fresh.instanceId}`);
+    assert.equal(restored.response.status, 200, restored.body.error);
+    assert.deepEqual(restored.body.events, changedPaths.body.events);
+    assert.equal(launches, 1);
+  } finally {
+    await (second?.dashboard ?? first.dashboard).close();
+    rmSync(repository, { recursive: true, force: true });
+  }
+});
+
+test("historical dashboard summaries omit raw audit paths after authentication policy changes", async () => {
+  const repository = createGitRepository();
+  let launches = 0;
+  const executor = input => {
+    launches += 1;
+    if (launches === 1) {
+      input.onAudit(auditToolEvent({ type: "tool.execution_start", data: {
+        toolCallId: "historical-source", toolName: "view",
+        arguments: { path: "src/history-session.js" }
+      } }, repository));
+    }
+    return { completion: Promise.resolve({ code: 1 }), terminate() {} };
+  };
+  let current = await startDashboard(repository, executor);
+  const waitFailed = async () => {
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      if ((await jsonRequest(current.url, "/api/job")).body.job?.status === "failed") { return; }
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    assert.fail("Fixture job did not finish.");
+  };
+  try {
+    const first = await jsonRequest(current.url, "/api/jobs", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ request: "Inspect the historical source fixture.", mode: "validate-only" })
+    });
+    assert.equal(first.response.status, 202, first.body.error);
+    await waitFailed();
+    assert.equal((await jsonRequest(current.url, "/api/job/dismiss", { method: "POST" })).response.status, 202);
+    assert.equal((await jsonRequest(current.url, "/api/jobs", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ request: "Inspect another fixture.", mode: "validate-only" })
+    })).response.status, 202);
+    await waitFailed();
+    await current.dashboard.close();
+    const profilePath = join(repository, ".github", "fixlab", "repository-profile.json");
+    const profile = JSON.parse(readFileSync(profilePath, "utf8"));
+    profile.browserAutomation.authentication.statusPaths = ["src/history-session.js"];
+    writeFileSync(profilePath, JSON.stringify(profile));
+    current = await startDashboard(repository, () => { assert.fail("History reads must not execute work."); });
+    const state = (await jsonRequest(current.url, "/api/status")).body;
+    for (const body of [state, (await jsonRequest(current.url, "/api/job")).body]) {
+      const historical = body.history.find(job => job.id === first.body.job.id);
+      assert.ok(historical, "The first job must remain non-current history after restart.");
+      assert.equal(Object.hasOwn(historical, "executionAudit"), false);
+      assert.doesNotMatch(JSON.stringify(body.history), /history-session\.js/u);
+    }
+    const audit = await jsonRequest(current.url,
+      `/api/job/audit?jobId=${first.body.job.id}&instanceId=${state.instanceId}`);
+    assert.equal(audit.response.status, 200, audit.body.error);
+    assert.equal(audit.body.events.length, 1, "History projection must not mutate persisted audit evidence.");
+    assert.deepEqual(audit.body.events[0].paths, []);
+    assert.equal(launches, 2);
+  } finally {
+    await current.dashboard.close();
+    rmSync(repository, { recursive: true, force: true });
+  }
+});
+
+function diagnosticZipEntries(archive) {
+  const entries = new Map();
+  let offset = 0;
+  while (archive.readUInt32LE(offset) === 0x04034b50) {
+    const size = archive.readUInt32LE(offset + 18);
+    const nameLength = archive.readUInt16LE(offset + 26);
+    const extraLength = archive.readUInt16LE(offset + 28);
+    const start = offset + 30 + nameLength + extraLength;
+    entries.set(archive.subarray(offset + 30, offset + 30 + nameLength).toString(),
+      archive.subarray(start, start + size).toString());
+    offset = start + size;
+  }
+  assert.equal(archive.readUInt32LE(offset), 0x02014b50);
+  return entries;
+}
+
+test("opt-in diagnostic ZIPs retain redacted SDK excerpts and audit identity without job replay", async () => {
+  const repository = createGitRepository();
+  let launches = 0;
+  const current = await startDashboard(repository, input => {
+    launches += 1;
+    assert.equal(input.diagnostics, true);
+    input.onDiagnostic({ kind: "prompt", text: "Inspect this feature. token=synthetic-secret" });
+    input.onDiagnostic({ kind: "response", text: "Result: https://private.example.test/path person@example.test\n~~~js\nconst privateValue = 'fenced-source-sentinel';\n~~~\n\n    const privateValue = 'indented-source-sentinel';" });
+    input.onDiagnostic({ kind: "response", text: 'Saved browser state: {"cookies":[{"name":"session","value":"cookie-payload-sentinel","domain":".example.test"}],"origins":[]}' });
+    input.onDiagnostic({ kind: "response", text: '- > ~~~js\n  > const value = "nested-source-sentinel";\n  > ~~~' });
+    for (const text of [
+      '<pre><code>\nconsole.log("html-source-sentinel");\n</code></pre>',
+      'Summary <CODE class="language-js">inline-source-sentinel</CODE>',
+      '<PRE class="example">\nunclosed-html-source-sentinel',
+      'Summary </code>\nclosing-html-source-sentinel'
+    ]) { input.onDiagnostic({ kind: "response", text }); }
+    for (const text of [
+      "Ran `node reconcile.mjs --tenant tenant-argument-private-sentinel --record record-argument-private-sentinel` successfully.",
+      "Ran node reconcile.mjs tenant-argument-private-sentinel successfully.",
+      "python reconcile.py tenant-argument-private-sentinel",
+      "npm test --tenant tenant-argument-private-sentinel",
+      "dotnet test\n--filter record-argument-private-sentinel",
+      "Run customtool tenant-argument-private-sentinel",
+      "Result of `customtool tenant-argument-private-sentinel`: succeeded.",
+      "./customtool tenant-argument-private-sentinel",
+      "customtool --tenant\ntenant-argument-private-sentinel",
+      "echo customer-argument-private-sentinel",
+      "printf customer-argument-private-sentinel",
+      "Write-Output customer-argument-private-sentinel",
+      "unfamiliar-tool customer-argument-private-sentinel",
+      "npm test\ncustomer-argument-private-sentinel",
+      "npx playwright test customer-argument-private-sentinel"
+    ]) { input.onDiagnostic({ kind: "response", text }); }
+    input.onDiagnostic({ kind: "response", text: "npm test" });
+    input.onDiagnostic({ kind: "response", text: "Ordinary validation completed." });
+    input.onDiagnostic({ kind: "response", text: JSON.stringify('{"cookies":[{"value":"encoded-cookie-payload-sentinel"}]}')
+      .replaceAll("{", "\\u007b").replaceAll("}", "\\u007d")
+      .replaceAll("[", "\\u005b").replaceAll("]", "\\u005d") });
+    input.onAudit(auditToolEvent({ type: "tool.execution_start", data: {
+      toolCallId: "diagnostic-check", toolName: "powershell", arguments: { command: "npm test", path: "src/example.js" }
+    } }, repository));
+    input.onAudit(auditToolEvent({ type: "tool.execution_complete", data: {
+      toolCallId: "diagnostic-check", success: true, result: { content: "private-result-sentinel" }
+    } }, repository));
+    return { completion: new Promise(() => {}) };
+  }, undefined, { runtime: "copilot", diagnostics: true });
+  let restored;
+  try {
+    const created = await jsonRequest(current.url, "/api/jobs", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ request: "Inspect this synthetic feature.", mode: "validate-only" })
+    });
+    assert.equal(created.response.status, 202, created.body.error);
+    assert.equal(created.body.job.diagnosticsCaptured, true);
+    const state = (await jsonRequest(current.url, "/api/status")).body;
+    const query = `/api/job/diagnostics?jobId=${state.job.id}&instanceId=${state.instanceId}`;
+    const response = await fetch(`${current.url}${query}`);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("content-type"), "application/zip");
+    const archive = Buffer.from(await response.arrayBuffer());
+    const entries = diagnosticZipEntries(archive);
+    assert.deepEqual([...entries.keys()], ["manifest.json", "events.jsonl", "validation.json"]);
+    assert.equal(JSON.parse(entries.get("manifest.json")).jobId, state.job.id);
+    assert.match(entries.get("events.jsonl"), /npm test/);
+    assert.match(entries.get("events.jsonl"), /example\.js/);
+    assert.doesNotMatch(entries.get("events.jsonl"), /Ordinary validation completed\./u);
+    assert.ok(entries.get("events.jsonl").trim().split("\n").map(line => JSON.parse(line))
+      .some(event => event.kind === "response" && event.text === "npm test"));
+    assert.doesNotMatch(archive.toString(), /argument-private-sentinel/u);
+    assert.doesNotMatch(readFileSync(join(repository, ".git", "fixlab", "diagnostics", `${state.job.id}.json`), "utf8"),
+      /argument-private-sentinel/u);
+    const historicalPath = join(repository, ".git", "fixlab", "diagnostics", `${state.job.id}.json`);
+    const historical = JSON.parse(readFileSync(historicalPath, "utf8"));
+    historical.events.push({ timestamp: new Date().toISOString(), kind: "response",
+      text: "echo historical-argument-private-sentinel" });
+    writeFileSync(historicalPath, JSON.stringify(historical));
+    const historicalExport = await fetch(`${current.url}${query}`);
+    assert.equal(historicalExport.status, 200);
+    assert.doesNotMatch(Buffer.from(await historicalExport.arrayBuffer()).toString(), /argument-private-sentinel/u);
+    assert.doesNotMatch(archive.toString(), /synthetic-secret|private\.example|person@example|private-result-sentinel|source-sentinel|cookie-payload-sentinel/);
+    assert.doesNotMatch(readFileSync(join(repository, ".git", "fixlab", "diagnostics", `${state.job.id}.json`), "utf8"),
+      /source-sentinel|cookie-payload-sentinel/);
+    assert.equal((await fetch(`${current.url}${query}`, { headers: { Origin: "https://foreign.example.test" } })).status, 403);
+    assert.equal((await jsonRequest(current.url, `/api/job/diagnostics?jobId=${randomUUID()}&instanceId=${state.instanceId}`)).response.status, 404);
+    const profilePath = join(repository, ".github", "fixlab", "repository-profile.json");
+    const profile = JSON.parse(readFileSync(profilePath, "utf8"));
+    profile.browserAutomation.authentication.statusPaths = ["src/example.js"];
+    writeFileSync(profilePath, JSON.stringify(profile));
+    const protectedExport = await fetch(`${current.url}${query}`);
+    assert.equal(protectedExport.status, 200);
+    assert.doesNotMatch(Buffer.from(await protectedExport.arrayBuffer()).toString(), /example\.js/);
+    const protectedAudit = await jsonRequest(current.url, `/api/job/audit?jobId=${state.job.id}&instanceId=${state.instanceId}`);
+    assert.equal(protectedAudit.response.status, 200);
+    assert.doesNotMatch(JSON.stringify(protectedAudit.body), /example\.js/);
+    await current.dashboard.close();
+    restored = await startDashboard(repository, () => { assert.fail("Export must not launch work."); }, undefined, { runtime: "copilot" });
+    const fresh = (await jsonRequest(restored.url, "/api/status")).body;
+    assert.equal((await fetch(`${restored.url}${query}`)).status, 409);
+    assert.equal((await fetch(`${restored.url}/api/job/diagnostics?jobId=${state.job.id}&instanceId=${fresh.instanceId}`)).status, 200);
+    assert.equal(launches, 1);
+  } finally {
+    await (restored?.dashboard ?? current.dashboard).close();
+    rmSync(repository, { recursive: true, force: true });
+  }
+});
+
+test("fresh job restarts clear audit and diagnostic identity while same-job resumes retain it", async () => {
+  const repository = createGitRepository();
+  let launches = 0;
+  const executor = input => {
+    launches += 1;
+    if (launches === 1) {
+      input.onDiagnostic({ kind: "response", text: "Original job diagnostic excerpt." });
+      input.onAudit(auditToolEvent({ type: "tool.execution_start", data: {
+        toolCallId: "original-read", toolName: "view", arguments: { path: "src/example.js" }
+      } }, repository));
+    }
+    return { completion: Promise.resolve({ code: 1 }), terminate() {} };
+  };
+  let current = await startDashboard(repository, executor, undefined, { runtime: "copilot", diagnostics: true });
+  const post = (path, body) => jsonRequest(current.url, path, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body)
+  });
+  const failed = async () => {
+    let state;
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      state = (await jsonRequest(current.url, "/api/status")).body;
+      if (state.job.status === "failed") { return state; }
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    assert.fail(`Expected failed fixture job, received ${state.job.status}`);
+  };
+  try {
+    const started = await post("/api/jobs", { request: "Check job-specific evidence.", mode: "validate-only" });
+    const originalId = started.body.job.id;
+    await failed();
+    await current.dashboard.close();
+    current = await startDashboard(repository, executor, undefined, { runtime: "copilot" });
+    const resumed = await post("/api/job/input", { action: "retry", details: "Resume the same evidence fixture." });
+    assert.equal(resumed.response.status, 202, JSON.stringify(resumed.body));
+    const retained = await failed();
+    assert.equal(retained.job.id, originalId);
+    assert.equal(retained.job.diagnosticsCaptured, true);
+    const originalAudit = (await jsonRequest(current.url,
+      `/api/job/audit?jobId=${originalId}&instanceId=${retained.instanceId}`)).body;
+    assert.equal(originalAudit.events.length, 1);
+    const restarted = await post("/api/jobs/restart", { jobId: originalId });
+    assert.equal(restarted.response.status, 202, JSON.stringify(restarted.body));
+    const fresh = await failed();
+    assert.notEqual(fresh.job.id, originalId);
+    assert.equal(fresh.job.diagnosticsCaptured, false);
+    const freshAudit = await jsonRequest(current.url,
+      `/api/job/audit?jobId=${fresh.job.id}&instanceId=${fresh.instanceId}`);
+    assert.deepEqual(freshAudit.body.events, []);
+    assert.equal(freshAudit.body.dropped, 0);
+    assert.equal((await fetch(`${current.url}/api/job/diagnostics?jobId=${fresh.job.id}&instanceId=${fresh.instanceId}`)).status, 404);
+    assert.equal((await fetch(`${current.url}/api/job/diagnostics?jobId=${originalId}&instanceId=${fresh.instanceId}`)).status, 200);
+    assert.equal(launches, 3);
+  } finally {
+    await current.dashboard.close();
+    rmSync(repository, { recursive: true, force: true });
+  }
+});
+
+test("diagnostic URL continuations are omitted from persisted excerpts and exported validation", () => {
+  const repository = createGitRepository();
+  const id = randomUUID();
+  const excerpts = [
+    "See https://pri\tvate-url-sentinel.example.test/path",
+    "See https://pri\rvate-url-sentinel.example.test/path",
+    "See https://pri\nvate-url-sentinel.example.test/path",
+    "See https://pri\r\nvate-url-sentinel.example.test/path",
+    "See ht\ttps://private-url-sentinel.example.test/path",
+    "See https:\r/\n/private-url-sentinel.example.test/path",
+    "See wss://pri\tvate-url-sentinel.example.test/path",
+    "See https://example.test/pri\nvate-url-sentinel",
+    "See [URL omitted]\tvate-url-sentinel.example.test/path"
+  ];
+  try {
+    const capture = createDiagnosticCapture(repository, id);
+    for (const text of excerpts) {
+      capture.record({ kind: "response", text });
+      assert.doesNotMatch(diagnosticText(text), /vate-url-sentinel/);
+    }
+    assert.doesNotMatch(readFileSync(join(repository, ".git", "fixlab", "diagnostics", `${id}.json`), "utf8"),
+      /vate-url-sentinel/);
+    const snapshot = {
+      id, stages: {
+        ...Object.fromEntries(excerpts.map((message, index) => [`stage-${index}`, { status: "failed", message }])),
+        intake: { status: "passed" }, review: { status: "failed" }, "live-test": { status: "blocked" }
+      },
+      validation: { gates: [
+        { id: "local-tests", status: "passed" },
+        { id: "private-customer-gate-sentinel", status: "failed" }
+      ] }
+    };
+    const entries = diagnosticZipEntries(buildDiagnosticBundle(repository, snapshot));
+    assert.doesNotMatch([...entries.values()].join("\n"), /vate-url-sentinel/);
+    const validation = JSON.parse(entries.get("validation.json"));
+    assert.deepEqual(validation.stages.slice(-3), [
+      { name: "intake", status: "passed", message: "[Unclassified diagnostic content omitted]" },
+      { name: "review", status: "failed", message: "[Unclassified diagnostic content omitted]" },
+      { name: "live-test", status: "blocked", message: "[Unclassified diagnostic content omitted]" }
+    ]);
+    assert.equal(new Set(validation.gates.map(gate => gate.name)).size, 2);
+    for (const gate of validation.gates) { assert.match(gate.name, /^gate-[a-f0-9]{16}$/u); }
+    assert.doesNotMatch(entries.get("validation.json"), /private-customer-gate-sentinel/);
+    const repeated = diagnosticZipEntries(buildDiagnosticBundle(repository, snapshot));
+    assert.deepEqual(JSON.parse(repeated.get("validation.json")).gates, validation.gates);
+    assert.equal(diagnosticText("A normal\nmultiline summary."), "[Unclassified diagnostic content omitted]");
+  } finally {
+    rmSync(repository, { recursive: true, force: true });
+  }
+});
+
+test("diagnostic storage is bounded and rejects tampering or symlinked export roots", () => {
+  const repository = createGitRepository();
+  const id = randomUUID();
+  const root = join(repository, ".git", "fixlab", "diagnostics");
+  try {
+    const capture = createDiagnosticCapture(repository, id);
+    for (let index = 0; index < 300; index += 1) {
+      capture.record({ kind: "tool", audit: auditToolEvent({
+        type: "tool.execution_start", data: {
+          toolCallId: `bounded-${index}`, toolName: "view",
+          arguments: { paths: Array.from({ length: 4 }, (_, path) => `src/${"x".repeat(150)}${path}.js`) }
+        }
+      }, repository) });
+    }
+    const entries = diagnosticZipEntries(buildDiagnosticBundle(repository, { id }));
+    assert.ok(JSON.parse(entries.get("manifest.json")).droppedEvents > 0);
+    assert.ok(Buffer.byteLength(readFileSync(join(root, `${id}.json`))) <= 256 * 1024);
+    const file = join(root, `${id}.json`);
+    const data = JSON.parse(readFileSync(file, "utf8"));
+    data.rawResponse = "private-sentinel";
+    writeFileSync(file, JSON.stringify(data));
+    assert.throws(() => buildDiagnosticBundle(repository, { id }), /invalid metadata/);
+    renameSync(root, `${root}-saved`);
+    symlinkSync(`${root}-saved`, root, process.platform === "win32" ? "junction" : "dir");
+    assert.throws(() => buildDiagnosticBundle(repository, { id }), /symbolic links/);
+    assert.doesNotMatch(diagnosticText("```js\nconst privateValue = 'source-sentinel';\n```\nAuthorization: Bearer synthetic-secret\nhttps://private.example.test/"),
+      /source-sentinel|synthetic-secret|private\.example/);
+    for (const code of [
+      "~~~js\nsource-sentinel\n~~~",
+      "~~~~js\n~~~\nsource-sentinel\n~~~~",
+      "````js\n```\nsource-sentinel\n````",
+      "~~~js\nsource-sentinel",
+      "    source-sentinel",
+      "\tsource-sentinel",
+      "  \tsource-sentinel",
+      "> ~~~js\n> source-sentinel\n> ~~~",
+      "- > ~~~js\n  > source-sentinel\n  > ~~~",
+      "> - > ~~~js\n>   > source-sentinel\n>   > ~~~",
+      "- ~~~js\n  source-sentinel\n  ~~~"
+    ]) {
+      const text = diagnosticText(`${code}\nSafe summary remains.`);
+      assert.doesNotMatch(text, /source-sentinel/, code);
+      assert.equal(text, "[Unclassified diagnostic content omitted]", code);
+    }
+    for (const state of [
+      '{"cookies":[{"name":"session","value":"browser-state-sentinel"}],"origins":[]}',
+      '{\n"cookies": [\n{"name":"session","value":"browser-state-sentinel"}\n]\n}',
+      '{"coo\\u006bies":[{"name":"session","value":"browser-state-sentinel"}]}',
+      '[{"name":"session","value":"browser-state-sentinel"}]',
+      'cookies:\n- name: session\n  value: browser-state-sentinel',
+      'localStorage: [{"name":"session","value":"browser-state-sentinel"}]',
+      JSON.stringify('{"cookies":[{"value":"browser-state-sentinel"}]}')
+        .replaceAll("{", "\\u007b").replaceAll("}", "\\u007d")
+        .replaceAll("[", "\\u005b").replaceAll("]", "\\u005d")
+    ]) {
+      const text = diagnosticText(`Safe summary remains. Saved browser state: ${state}`);
+      assert.doesNotMatch(text, /browser-state-sentinel/, state);
+      assert.equal(text, "[Unclassified diagnostic content omitted]", state);
+    }
+  } finally {
+    rmSync(repository, { recursive: true, force: true });
+  }
+});
+
+test("hosted browser targets preserve local defaults and reject unsafe configuration or execution scopes", () => {
+  const profile = validProfile();
+  profile.browserAutomation.targets = {
+    "hosted-dev": { environment: "dev", url: "https://portal.dev.example.test/",
+      statusPaths: [".auth/dev/hosted/state.json", ".auth/dev/hosted/edge-profile"] }
+  };
+  assert.equal(selectedBrowserTarget(profile, "", "dev", "fix-and-validate"), null);
+  assert.equal(selectedBrowserTarget(profile, "hosted-dev", "dev", "playwright-only").url, "https://portal.dev.example.test");
+  assert.throws(() => selectedBrowserTarget(profile, "hosted-dev", "dev", "fix-and-validate"), /browser-only/);
+  assert.throws(() => selectedBrowserTarget(profile, "hosted-dev", "sit", "playwright-only"), /selected environment/);
+  assert.throws(() => selectedBrowserTarget(profile, "https://unknown.test/", "dev", "playwright-only"), /profile-approved/);
+  for (const url of ["http://portal.dev.example.test/", "https://u:p@example.test/", "https://example.test/path", "https://example.test/?q=1"]) {
+    const invalid = structuredClone(profile);
+    invalid.browserAutomation.targets["hosted-dev"].url = url;
+    assert.throws(() => configuredBrowserTargets(invalid), /HTTPS origins/);
+  }
+  const shared = structuredClone(profile);
+  shared.browserAutomation.authentication.statusPaths = [".auth/dev/hosted/state.json"];
+  assert.throws(() => configuredBrowserTargets(shared), /separate/);
+  for (const path of [".auth/dev/cache/../hosted/state.json",
+    join(process.cwd(), "browser", ".auth", "dev", "hosted", "state.json")]) {
+    const aliased = structuredClone(profile);
+    aliased.browserAutomation.workingDirectory = "browser";
+    aliased.browserAutomation.authentication.statusPaths = [path];
+    assert.throws(() => configuredBrowserTargets(aliased, process.cwd()), /separate/);
+  }
+  const uppercase = structuredClone(profile);
+  uppercase.environments = ["DEV"];
+  assert.equal(configuredBrowserTargets(uppercase)["hosted-dev"].environment, "DEV");
+  assert.equal(selectedBrowserTarget(uppercase, "hosted-dev", "dev", "playwright-only").environment, "DEV");
+  uppercase.browserAutomation.targets["hosted-dev"].environment = "DEV";
+  uppercase.environments = ["dev"];
+  assert.equal(selectedBrowserTarget(uppercase, "hosted-dev", "DEV", "playwright-only").environment, "dev");
+  const malformed = structuredClone(profile);
+  malformed.browserAutomation.authentication.statusPaths = [null];
+  assert.throws(() => configuredBrowserTargets(malformed), /array of strings/);
+});
+
+test("hosted browser targets reject escaping state ancestors before missing files are created", () => {
+  const repository = createRepository();
+  const workingDirectory = join(repository, "browser");
+  const linkType = process.platform === "win32" ? "junction" : "dir";
+  mkdirSync(workingDirectory);
+  const profile = validProfile();
+  profile.browserAutomation.workingDirectory = "browser";
+  profile.browserAutomation.targets = {
+    "hosted-dev": { environment: "dev", url: "https://portal.dev.example.test/",
+      statusPaths: ["state-link/new/state.json"] }
+  };
+  try {
+    for (const name of process.platform === "win32" ? ["browser-outside"] : ["browser-outside", "Browser"]) {
+      const outside = join(repository, name);
+      mkdirSync(outside);
+      const link = join(workingDirectory, "state-link");
+      symlinkSync(outside, link, linkType);
+      assert.throws(() => configuredBrowserTargets(profile, repository), /contained.*working directory/);
+      mkdirSync(join(outside, "new"));
+      writeFileSync(join(outside, "new", "state.json"), "{}");
+      assert.throws(() => configuredBrowserTargets(profile, repository), /contained.*working directory/);
+      rmSync(link, { recursive: true });
+    }
+    symlinkSync(join(repository, "missing-state"), join(workingDirectory, "state-link"), linkType);
+    assert.throws(() => configuredBrowserTargets(profile, repository), /unresolvable symbolic link/);
+    rmSync(join(workingDirectory, "state-link"), { recursive: true });
+    mkdirSync(join(workingDirectory, "owned-state"));
+    symlinkSync(join(workingDirectory, "owned-state"), join(workingDirectory, "state-link"), linkType);
+    assert.equal(configuredBrowserTargets(profile, repository)["hosted-dev"].environment, "dev");
+  } finally {
+    rmSync(repository, { recursive: true, force: true });
+  }
+});
+
+test("hosted browser-only jobs pin the requested deployed target and deny writes or local startup", async () => {
+  const repository = createRepository();
+  const profile = validProfile();
+  profile.browserAutomation.testSynthesis.defaultDataSource = "non-production-read-only";
+  profile.browserAutomation.testSynthesis.mutationMode = "none";
+  profile.browserAutomation.targets = {
+    "hosted-dev": { environment: "dev", url: "https://portal.dev.example.test/",
+      statusPaths: [".auth/dev/hosted/state.json", ".auth/dev/hosted/edge-profile"] }
+  };
+  writeFileSync(join(repository, ".github", "fixlab", "repository-profile.json"), JSON.stringify(profile));
+  let execution;
+  let finish;
+  const { dashboard, url } = await startDashboard(repository, input => {
+    execution = input;
+    return { completion: new Promise(resolve => { finish = resolve; }), terminate() { finish({ code: 130 }); } };
+  });
+  try {
+    for (const extra of [
+      { mode: "fix-and-validate" }, { allowDevWrites: true }, { allowPostRequests: true },
+      { prestartFrontend: true }, { manualLocalhostTest: true }, { testMutationMode: "intercepted" }
+    ]) {
+      const denied = await jsonRequest(url, "/api/jobs", { method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ request: "Test deployed DEV.", mode: "playwright-only",
+          targetEnvironment: "dev", browserTarget: "hosted-dev", ...extra }) });
+      assert.equal(denied.response.status, 400, JSON.stringify(extra));
+    }
+    for (const request of [
+      "Validate https://unapproved.example.test/ without localhost fallback.",
+      "Validate https://portal.dev.example.test/ and https://unapproved.example.test/.",
+      "Validate https://user:secret@portal.dev.example.test/."
+    ]) {
+      const denied = await jsonRequest(url, "/api/jobs", { method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ request, mode: "playwright-only" }) });
+      assert.equal(denied.response.status, 400);
+    }
+    const accepted = await jsonRequest(url, "/api/jobs", { method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ request: "Run browser-only read-only validation against https://portal.dev.example.test/items?q=1.",
+        mode: "playwright-only" }) });
+    assert.equal(accepted.response.status, 202, accepted.body.error);
+    assert.equal(accepted.body.job.browserTarget, "hosted-dev");
+    assert.equal(accepted.body.job.targetEnvironment, "dev");
+    assert.equal(accepted.body.job.testEvidence.selectedMutationMode, "none");
+    assert.equal(execution.browserTarget, "hosted-dev");
+    const authentication = await jsonRequest(url, "/api/playwright/status");
+    assert.deepEqual(authentication.body.paths.map(path => path.path), profile.browserAutomation.targets["hosted-dev"].statusPaths);
+    assert.match(execution.prompt, /Hosted browser-only target: https:\/\/portal\.dev\.example\.test/);
+    assert.match(execution.prompt, /Do not start local applications or fall back to localhost/);
+  } finally {
+    await dashboard.close();
+    rmSync(repository, { recursive: true, force: true });
+  }
+});
+
+test("first-time hosted authentication selects its reviewed target before job admission", async () => {
+  const repository = createGitRepository();
+  const profile = validProfile();
+  profile.browserAutomation.authentication = {
+    required: true, command: "node authenticate.cjs", proofCommand: "node proof.cjs",
+    statusPaths: [".auth/local/state.json"]
+  };
+  profile.browserAutomation.testSynthesis.defaultDataSource = "non-production-read-only";
+  profile.browserAutomation.testSynthesis.mutationMode = "none";
+  profile.browserAutomation.targets = {
+    "hosted-dev": { environment: "dev", url: "https://portal.dev.example.test/",
+      statusPaths: [".auth/hosted/state.json"] }
+  };
+  writeFileSync(join(repository, ".github", "fixlab", "repository-profile.json"), JSON.stringify(profile));
+  writeFileSync(join(repository, "authenticate.cjs"),
+    'if (process.env.FIXLAB_BROWSER_TARGET !== "hosted-dev" || process.env.FIXLAB_TARGET_ENVIRONMENT !== "dev") process.exit(9); const fs = require("node:fs"); fs.mkdirSync(".auth/hosted", { recursive: true }); fs.writeFileSync(".auth/hosted/state.json", "{}");');
+  writeFileSync(join(repository, "proof.cjs"),
+    'if (process.env.FIXLAB_BROWSER_TARGET !== "hosted-dev" || process.env.FIXLAB_TARGET_ENVIRONMENT !== "dev" || !require("node:fs").existsSync(".auth/hosted/state.json")) process.exit(9);');
+  let launches = 0;
+  const current = await startDashboard(repository, () => {
+    launches += 1;
+    return { completion: new Promise(() => {}), terminate() {} };
+  }, undefined, { browserOwnership: () => null });
+  const post = (path, body, origin = current.url) => jsonRequest(current.url, path, {
+    method: "POST", headers: { "Content-Type": "application/json", Origin: origin }, body: JSON.stringify(body)
+  });
+  try {
+    const job = { request: "Validate the hosted fixture.", mode: "playwright-only",
+      targetEnvironment: "dev", browserTarget: "hosted-dev" };
+    assert.equal((await post("/api/jobs", job)).response.status, 400);
+    const state = (await jsonRequest(current.url, "/api/status")).body;
+    assert.equal(state.job, null);
+    const selection = { browserTarget: "hosted-dev", targetEnvironment: "dev",
+      instanceId: state.instanceId, confirmed: true };
+    for (const invalid of [
+      { browserTarget: "https://unapproved.example.test/" }, { targetEnvironment: "sit" },
+      { targetEnvironment: "production" }, { instanceId: randomUUID() }, { confirmed: false }
+    ]) {
+      const rejected = await post("/api/playwright/connect", { ...selection, ...invalid });
+      assert.ok([400, 409].includes(rejected.response.status), JSON.stringify(rejected.body));
+    }
+    assert.equal((await post("/api/playwright/connect", selection, "https://foreign.example.test")).response.status, 403);
+    const initial = await jsonRequest(current.url,
+      "/api/playwright/status?browserTarget=hosted-dev&targetEnvironment=dev");
+    assert.equal(initial.body.statePresent, false);
+    assert.deepEqual(initial.body.paths.map(entry => entry.path), [".auth/hosted/state.json"]);
+    const connected = await post("/api/playwright/connect", selection);
+    assert.equal(connected.response.status, 202, JSON.stringify(connected.body));
+    let authentication;
+    const deadline = Date.now() + 10000;
+    do {
+      await new Promise(resolve => setTimeout(resolve, 25));
+      authentication = (await jsonRequest(current.url, "/api/playwright/status")).body;
+    } while (authentication.running && Date.now() < deadline);
+    assert.equal(authentication.ready, true, JSON.stringify(authentication));
+    assert.equal(existsSync(join(repository, ".auth", "local", "state.json")), false);
+    assert.equal((await post("/api/jobs", job)).response.status, 202);
+    assert.equal(launches, 1);
+    const conflicting = await post("/api/playwright/connect", {
+      ...selection, browserTarget: "local", targetEnvironment: "dev"
+    });
+    assert.equal(conflicting.response.status, 409);
+  } finally {
+    await current.dashboard.close();
+    rmSync(repository, { recursive: true, force: true });
+  }
+});
+
+test("hosted browser admission uses only the selected target authentication state", async () => {
+  const repository = createGitRepository();
+  const profile = validProfile();
+  profile.browserAutomation.authentication = {
+    required: true, command: "node authenticate.js", statusPaths: [".auth/local/state.json"]
+  };
+  profile.browserAutomation.testSynthesis.defaultDataSource = "non-production-read-only";
+  profile.browserAutomation.testSynthesis.mutationMode = "none";
+  profile.browserAutomation.targets = {
+    "hosted-dev": { environment: "dev", url: "https://portal.dev.example.test/",
+      statusPaths: [".auth/hosted/state.json"] }
+  };
+  const hostedState = join(repository, ".auth", "hosted", "state.json");
+  mkdirSync(dirname(hostedState), { recursive: true });
+  writeFileSync(hostedState, "{}");
+  writeFileSync(join(repository, ".github", "fixlab", "repository-profile.json"), JSON.stringify(profile));
+  let launches = 0;
+  const current = await startDashboard(repository, () => {
+    launches += 1;
+    return { completion: new Promise(() => {}), terminate() {} };
+  });
+  const post = (body) => jsonRequest(current.url, "/api/jobs", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ request: "Validate the selected target.", mode: "playwright-only",
+      targetEnvironment: "dev", ...body })
+  });
+  try {
+    assert.equal(inspectRepository(repository).profileReady, false);
+    const hosted = await post({ browserTarget: "hosted-dev" });
+    assert.equal(hosted.response.status, 202, JSON.stringify(hosted.body));
+    assert.equal(hosted.body.job.status, "running", hosted.body.job.error);
+    assert.equal(launches, 1);
+    const local = await post({ browserTarget: "local" });
+    assert.equal(local.response.status, 400);
+    assert.match(local.body.error, /authentication is not ready/);
+    rmSync(hostedState);
+    const missing = await post({ browserTarget: "hosted-dev" });
+    assert.equal(missing.response.status, 400);
+    assert.match(missing.body.error, /authentication is not ready/);
+    assert.equal(launches, 1, "Neither missing local nor missing hosted state may launch another job.");
+  } finally {
+    await current.dashboard.close();
+    rmSync(repository, { recursive: true, force: true });
+  }
+});
+
+test("loads Azure DevOps intake before browser sign-in without admitting live tests", async () => {
+  const repository = createGitRepository();
+  const profile = validProfile({
+    azureDevOps: { organization: "profile-org", project: "Profile Project" }
+  });
+  profile.browserAutomation.authentication = {
+    required: true, command: "node authenticate.js", statusPaths: [".auth/state.json"]
+  };
+  const profilePath = join(repository, ".github", "fixlab", "repository-profile.json");
+  writeFileSync(profilePath, JSON.stringify(profile));
+  let calls = 0;
+  let rejectIntake = false;
+  const workItemLoader = async ({ profile: loadedProfile }) => {
+    calls += 1;
+    assert.deepEqual(loadedProfile.azureDevOps, profile.azureDevOps);
+    if (rejectIntake) {
+      throw new Error("Azure DevOps sign-in is required.");
+    }
+    return {
+      id: 71, title: "Pending browser sign-in", description: "Feature requirement",
+      acceptanceCriteria: "Expected result", state: "Active", workItemType: "User Story",
+      webUrl: "https://dev.azure.com/profile-org/Profile%20Project/_workitems/edit/71"
+    };
+  };
+  const { dashboard, url } = await startDashboard(
+    repository, () => assert.fail("Intake must not start an executor"), workItemLoader
+  );
+  const load = () => jsonRequest(url, "/api/azure-devops/load", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ workItem: "71" })
+  });
+  try {
+    assert.equal(inspectRepository(repository).configurationReady, true);
+    assert.equal(inspectRepository(repository).profileReady, false);
+    const loaded = await load();
+    assert.equal(loaded.response.status, 200, loaded.body.error);
+    assert.equal(loaded.body.workItem.id, 71);
+    assert.equal(calls, 1);
+    assert.equal(validateLiveTestProfile(profile, repository).ok, false);
+    const live = await jsonRequest(url, "/api/jobs", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ request: "Validate the loaded story.", mode: "playwright-only" })
+    });
+    assert.equal(live.response.status, 400, JSON.stringify(live.body));
+    assert.match(live.body.error, /authentication is not ready/u);
+    rejectIntake = true;
+    const denied = await load();
+    assert.equal(denied.response.status, 400);
+    assert.match(denied.body.error, /Azure DevOps sign-in is required/u);
+    assert.equal(calls, 2);
+    profile.browserAutomation.dataSafety.productionAllowed = true;
+    writeFileSync(profilePath, JSON.stringify(profile));
+    const invalid = await load();
+    assert.equal(invalid.response.status, 400);
+    assert.match(invalid.body.error, /productionAllowed/u);
+    assert.equal(calls, 2, "Invalid configuration must not reach the ADO transport.");
   } finally {
     await dashboard.close();
     rmSync(repository, { recursive: true, force: true });
@@ -9087,6 +10316,83 @@ for (const askBeforeLiveTests of [false, true]) {
   });
 }
 
+test("draft code work permits missing live sign-in without deferring required local checks", async () => {
+  const repository = createGitRepository();
+  const profile = validProfile({ environments: ["dev"],
+    workflow: { mode: "efficient", publication: "draft" },
+    validation: { gates: [
+      { id: "local-tests", stage: "review", required: true, command: process.execPath,
+        args: ["-e", "process.exit(7)"], workingDirectory: ".", timeoutSeconds: 30 }
+    ] } });
+  profile.browserAutomation.validationPhases = {
+    syntheticScript: "test:synthetic", businessWriteScript: "test:business"
+  };
+  profile.browserAutomation.dataSafety.devWrite = {
+    allowAll: true, origins: ["https://api.dev.example.test"],
+    scope: "api://fixture/write", sessionHelper: "session.mjs"
+  };
+  writeFileSync(join(repository, "session.mjs"), "throw new Error('No authentication in this fixture');");
+  profile.browserAutomation.authentication = { required: true, command: "npm run sso",
+    statusPaths: ["missing-sign-in-state"] };
+  const profilePath = join(repository, ".github", "fixlab", "repository-profile.json");
+  writeFileSync(profilePath, JSON.stringify(profile));
+  assert.equal(inspectRepository(repository).draftCodeReady, true);
+  assert.deepEqual(inspectRepository(repository).environments, ["dev"]);
+  assert.deepEqual(inspectRepository(repository).liveValidationPhases.map(gate => gate.id),
+    ["live-synthetic", "live-business-write"]);
+  assert.equal(inspectRepository(repository).devApiConfigured, true);
+  assert.equal(inspectRepository(repository).devApiSetupError, null);
+  assert.equal(inspectRepository(repository).ppeWriteConfigured, false);
+  assert.deepEqual(inspectRepository(repository).postBaseEnvironments, []);
+  let prompt;
+  const { dashboard, url } = await startDashboard(repository, (input) => {
+    prompt = input.prompt;
+    let finish;
+    return { completion: new Promise((resolve) => { finish = resolve; }),
+      terminate() { finish({ code: 130 }); } };
+  });
+  try {
+    const post = (body = {}) => jsonRequest(url, "/api/jobs", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ request: "Fix code with focused local checks.", mode: "fix-and-validate",
+        targetEnvironment: "dev", ...body })
+    });
+    for (const fields of [
+      { mode: "validate-only" }, { mode: "playwright-only" },
+      { manualLocalhostTest: true }, { runAllUiScenarios: true }
+    ]) {
+      assert.equal((await post(fields)).response.status, 400);
+    }
+    writeFileSync(profilePath, JSON.stringify({
+      ...profile, workflow: { mode: "strict", publication: "ready" }
+    }));
+    assert.equal(inspectRepository(repository).draftCodeReady, false);
+    assert.equal((await post()).response.status, 400, "Ready publication still requires live readiness.");
+    writeFileSync(profilePath, JSON.stringify({ ...profile, browserAutomation: {} }));
+    assert.equal(inspectRepository(repository).draftCodeReady, false);
+    assert.equal((await post()).response.status, 400, "Draft work still requires valid configuration.");
+    writeFileSync(profilePath, JSON.stringify(profile));
+    const started = await post();
+    assert.equal(started.response.status, 202, started.body.error);
+    assert.equal(started.body.job.deferValidation, false);
+    assert.equal(started.body.job.skipLiveTests, false);
+    assert.equal(started.body.job.workflow.publication, "draft");
+    assert.doesNotMatch(prompt, /Explicit unverified draft:/u);
+    const exitCode = await runValidationGate([
+      "--port", new URL(url).port, "--job", started.body.job.id,
+      "--gate", "local-tests", "--repository", repository
+    ], { stdout: { write() {} }, stderr: { write() {} } });
+    assert.equal(exitCode, 7);
+    const job = (await jsonRequest(url, "/api/job")).body.job;
+    assert.equal(job.validation.gates[0].status, "failed");
+    assert.equal(job.pullRequestReadiness.ready, false);
+    assert.notEqual(job.stages["live-test"].status, "passed");
+  } finally {
+    await dashboard.close();
+    rmSync(repository, { recursive: true, force: true });
+  }
+});
+
 test("unverified drafts bypass neither validation evidence nor merge policy and need no live authentication or local tools", async () => {
   const repository = createGitRepository();
   git(repository, ["checkout", "-b", "users/fixlab-test/unverified"]);
@@ -9133,6 +10439,9 @@ test("unverified drafts bypass neither validation evidence nor merge policy and 
     assert.equal(started.body.job.useDeployedBackend, true);
     assert.match(prompt, /Explicit unverified draft/);
     assert.match(prompt, /useDeployedBackend=true/);
+    assert.match(prompt, /earlier returns and overlapping predicates/u);
+    assert.match(prompt, /Read-only and deferred-validation contracts remain authoritative/u);
+    assert.match(prompt, /without running local checks or live tests/u);
     for (const stage of ["intake", "diagnosis", "fix", "review"]) {
       emit("stdout", `FIXLAB_STAGE|${stage}|passed|Code and effective diff reviewed\n`);
     }
@@ -9516,6 +10825,13 @@ test("dashboard automatically routes component-only profiles and supplies bounde
     assert.doesNotMatch(prompt, /"component":"frontend"/);
     assert.match(prompt, /complete verified Git diff, not report keywords/);
     assert.match(prompt, /automatic component mappings/);
+    assert.match(prompt, /earlier returns and overlapping predicates/u);
+    assert.match(prompt, /directly affected combined variants and one unchanged sibling/u);
+    assert.match(prompt, /small parameterized case set in existing tests/u);
+    assert.match(prompt, /Assert observable values, not just HTTP success or column names/u);
+    assert.match(prompt, /Do not generate a Cartesian matrix or rerun unchanged successful checks/u);
+    assert.match(prompt, /Read-only and deferred-validation contracts remain authoritative/u);
+    assert.match(prompt, /Do not edit files/u);
     writeFileSync(join(repository, "api", "src", "Service.cs"), "fixed");
     const excluded = await post("/api/validation/run", { jobId, gateId: "frontend-tests", repository });
     assert.equal(excluded.body.outcome, "not-applicable");

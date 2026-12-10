@@ -15,6 +15,13 @@
     "pollSeconds": 300,
     "outcome": "draft-pr-or-discussion"
   },
+  "analysis": {
+    "securityEvidence": {
+      "enabled": false,
+      "azureDevOpsProjects": [],
+      "artifactMappings": []
+    }
+  },
   "components": [
     {
       "name": "frontend",

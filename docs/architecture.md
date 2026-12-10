@@ -7,6 +7,43 @@ installation and usage guides.
 
 FixLab separates orchestration from repository-specific behavior.
 
+Optional `analysis.securityEvidence` is a product-neutral onboarding contract,
+disabled by default. A standalone readiness command and approved onboarding
+access check report ADO metadata access separately from application readiness.
+Discovery follows only explicitly configured ADO projects with bounded linked
+items/comments and attachment metadata. It reuses the bounded authenticated
+intake transport without retries, redirects, write APIs or retained credentials.
+ADO intake builds work-item links from the requested organization/project
+identity rather than server HTML aliases, so project-GUID links do not replace
+reviewed project names when evidence readers enforce their allowlists.
+Scanner helpers are contained source/hash-verified discovery entries, never
+automatically executed or considered proof of read-only enforcement/access.
+Dashboards and binary attachments remain unread; missing scanner evidence
+retains a precise blocker. Shared runtime, watcher and initialized-agent
+instructions distinguish applicability, code fix, deployment and scanner
+clearance without authorizing production changes or speculative upgrades.
+Dashboard prompts add this guidance only for security-related requests or loaded
+work-item metadata. Interactive CLI sessions reuse packaged-agent guidance and pass only compact
+startup mode, workflow choices and environment context instead of duplicating
+the full task instructions on the Windows command line. Explicit request prompts
+retain their full guidance and stdin transport.
+
+Session unregister removes only its empty, verified ownership directory; other
+owner records and recovery receipts remain intact. Discovery tolerates a peer
+retiring an empty directory during enumeration without weakening record checks
+or discovery bounds. Registration retries a missing directory once, rechecking
+the directories and exclusive owner creation; other errors remain explicit.
+Session-discovery tests use an isolated temporary root,
+not the developer's retained registrations or running dashboards.
+
+An optional repository-owned remediation selector names a separately installed
+private Agency profile. Agency arguments select it before the engine separator
+while retaining the FixLab agent and existing tool-approval mode. Direct CLI,
+dashboard and watcher Agency sessions share this selection; plain Copilot
+execution does not interpret it. Provider code, configuration and authentication
+remain outside the public package. Readiness never loads the provider or treats
+its installation as scanner access, remediation or validation proof.
+
 The dashboard's native Copilot transport uses `@microsoft/copilot-sdk` v2
 and runtime protocol 4. Client startup explicitly selects coding-agent mode
 and a spawned stdio transport; session permissions, managed settings, tools
@@ -19,6 +56,227 @@ status serially, matching the instance, job and request identity before asking
 for a decision or stopping a stage. A completed concurrent tool settles only its
 own request; denial, managed policy, sign-in and write approvals remain separate.
 The MCP status tool exposes the same snapshot semantics to connected clients.
+
+Fresh and resumed native executor prompts also distinguish the legacy
+`canReviewPermissions` pending-folder-review flag from live runtime bridge
+availability. An empty request list does not disable native questions or
+permission review. Safe-recovery feedback retains the denial and directs the
+agent to ask a live question about a materially different, non-executing scoped
+proposal when an owner decision is needed, rather than ending solely because
+no review is pending. Question answers grant no tool permissions and do not
+supersede denials; the existing identity-bound source-edit review flow, managed
+policy, authentication and business-write controls remain authoritative.
+Reporting-only correction remains tool-free and does not receive this guidance.
+MCP resume/restart operations and reviewed Continue/Retry replies use the same
+long-operation response budget as job creation, since workspace preparation can
+outlast a status read. Reads, comments and live answers retain the short response
+deadline. Executor idle limits and identity/approval checks are unchanged; a
+timed-out operation is never automatically replayed.
+
+Job admission retains a hash of the reviewed repository profile and whether the
+environment was explicitly selected. Queued and recovered jobs check that
+identity before workspace preparation or executor startup; changed profiles
+require a newly reviewed job. The sole automatic profile transition is the
+shared checkout's verified update of an ignored `validation.expectedCommit`
+pin to its acquired HEAD; the job records that exact new revision, without
+accepting changes to other reviewed fields. The same verified transition updates
+matching admitted revisions for queued and held jobs, so another job's legitimate
+pin refresh does not prevent reacquiring their saved branches.
+Staged live validation never upgrades an inferred
+environment into explicit DEV consent: both automatic and manually selected
+gates enforce the job's retained explicit selection at execution. Deferred code
+work remains admissible without authorizing those gates. A fresh restart pins
+the current reviewed profile while preserving, not inventing, the environment
+choice and clearing prior executor grants, execution audit and diagnostic-capture
+availability. Same-job resume retains its own recorded evidence.
+Hosted browser-only admission checks the selected target's separate authentication
+paths, not local browser state; local jobs retain their local readiness checks.
+Neither state-file presence nor admission substitutes for fresh authentication proof.
+Before any job exists, the dashboard's Authentication target selection can start
+the reviewed hosted sign-in and proof helper with the target's explicit environment.
+It does not start local React or admit an unauthenticated job. The selection is
+validated against current profile targets, bound to the owning dashboard's
+confirmed request, and cannot override an existing job's selected target.
+Hosted targets accept profile-approved non-production environment names, including
+custom QA names, while rejecting production aliases, live and local environments.
+Browser-only form submissions explicitly retain the selected target, including
+local, rather than allowing URLs in the request text to override that choice.
+Diagnostic capture and export retain prompt/response text only when the entire
+value is a complete command accepted by the shared execution-audit allowlist.
+All other free-form text is replaced with an omission marker, including ordinary
+summaries, unknown commands, inline code, URLs, source and encoded private state.
+This intentionally sacrifices narrative excerpts: a command-name denylist cannot
+reliably distinguish unfamiliar commands and private arguments from prose.
+Validated structured tool audit events and validation status values remain available.
+Validation exports preserve the fixed public stage names. Custom gate IDs and
+unknown stage IDs use stable, distinct SHA-256-derived labels instead of raw
+profile values, so failed checks remain distinguishable without narrative retention.
+Dashboard readiness also permits
+configured draft code work with pending live sign-in without selecting
+unverified/deferred local checks; ready publication and explicit live modes stay
+blocked until their prerequisites are met. Configuration-ready profiles retain
+their reviewed environment and staged phase plan while sign-in is pending,
+as well as the inspected DEV/PPE/POST-base setup status and errors, without
+inferring explicit DEV consent or live proof. ADO work-item intake requires valid
+repository configuration and its own authenticated transport, not completed
+browser sign-in. Loading metadata does not start a job or satisfy live-test
+authentication. A business-write command must have a
+durable dashboard history destination and successfully record its attempt before
+dispatch. Missing history and persistence errors both block the command.
+Business runners receive a fresh gate-owned, job-bound guarded browser channel
+using the existing persistent DEV scope and session helper. The channel is
+passed only to that child, never published in the dashboard environment, and
+closed/revoked after success, failure or cancellation. Other validation gates,
+including synthetic runners, cannot inherit a browser-write channel.
+Specific live/DEV/PPE/database policy changes retain their actionable diagnostics
+before the general revision check. Recovery questions use recorded blocked-stage
+reasons when no job error exists, rather than asking for an unexplained retry.
+This is reporting only: no request is approved and no executor is resumed.
+
+Linked PR metadata uses shared runtime-text and command-output credential checks
+before normal investigations or interrupted-recovery responses, including
+AccountKey and AccessKey assignments. Sensitive target branches are rejected
+before entering history, prompts or feedback. Titles are checked in full before
+and after HTML normalization, then truncated only after credential checks.
+Security-evidence ticket fields, comments and attachment names use the same
+raw-and-normalized checks before their bounded discovery output is returned.
+Classification also checks entity-decoded, tag-joined text without display
+whitespace, including attributed tags with quoted delimiters; ordinary display
+formatting is unchanged. Tag joining reaches a bounded fixed point before and
+after decoding; malformed nesting exceeding that budget is omitted, not returned
+as a partially classified value.
+Classification removes ignored script/style content without inserting whitespace,
+decodes entities before any whitespace collapsing, and checks both quote-aware
+tag joins and the fragments the existing display tag removal can expose. Every
+intermediate joined/decoded representation is checked, not just the fixed point.
+The display and classification paths share ignored-content and entity helpers;
+ignored-element closing tags accept HTML whitespace and trailing attributes or
+slashes without treating similarly named custom elements as script/style blocks.
+Security discovery classifies the original value once rather than recursively
+rebuilding those representations for every candidate.
+Classification removes ASCII tab/CR/LF only in an additional URL-normalized
+representation. Valid serialized JSON keys and nested serialized text use
+bounded decoding for AccountKey/AccessKey detection and command-log redaction;
+arbitrary source escapes and the reviewed boolean/empty-mock exceptions are
+unchanged. Excessive serialized nesting is rejected or redacted, not exposed.
+Command logs validate individual JSON string tokens even when a pretty-printed
+record spans multiple captured lines. Escaped quotes stay within their complete
+redacted value, rather than exposing a suffix after a premature quote boundary.
+Each stream retains a dangling credential key, assignment, argument or auth
+scheme until its following scalar value arrives, including across chunks and
+blank lines. The entire following value line is redacted rather than guessing a
+delimiter; oversized values are omitted and clear that pending state.
+Recognized single-quoted, double-quoted or plain keys can also precede their `:`/`=` separator on a
+separate line. A following separator activates value redaction, including a third
+value line; without that separator, the next unrelated diagnostic stays readable.
+Command evidence and forwarded ticket diagnostics share one bounded streaming
+redactor with independent stdout/stderr state. Bare Bearer/Basic schemes retain
+the following payload even when the header itself was already redacted.
+Credential URL classification joins ASCII tab/CR/LF across capture lines and
+maps matches back to the original line boundaries. HTTP(S) classification accepts
+the URL parser's absent, single, repeated and mixed forward/backslash authority
+delimiters while preserving original offsets and quote boundaries.
+Incomplete URL candidates retain spaces and every `@` within their authorities
+until a path, query or fragment delimiter arrives, so streaming cannot publish a
+private prefix before a later line supplies the final `@`.
+Normal and oversized fragments share the same URL continuation tracker. Incomplete URL candidates
+retain at most 16 lines and 64 KiB; exceeding either budget explicitly omits the
+unreviewable continuation through its URI delimiter instead of leaking a tail.
+Ordinary URLs and subsequent diagnostics remain readable.
+Completed root URLs are validated independently at end of stream so subsequent
+diagnostics and structured test counts do not turn a valid address into an
+omitted invalid aggregate. Confirmed credential spans remain redacted.
+Private-key blocks remain redacted until their own stream's end marker; a marker on the other stream
+cannot release their contents. Raw ticket result/activity parsing precedes
+diagnostic redaction, and result frames are never forwarded.
+URL userinfo classification and command redaction share individual candidate
+boundaries before and after ASCII URL whitespace normalization. Separate quoted
+source values and HTML attributes cannot join a public URL to an unrelated email.
+Bounded URL candidates with literal spaces in userinfo are also checked by the
+URL parser; quoting does not make passwords safe to retain. Unquoted option
+values stop at the next explicit option rather than absorbing an unrelated email.
+Inside those established boundaries, literal quotes do not terminate userinfo,
+and prose prefixes do not make spaced usernames safe. Ambiguous unframed URL/email
+text is conservatively rejected rather than assuming it contains separate values.
+Valid serialized strings are checked independently by the bounded JSON decoder;
+remaining command content is checked through that decoder before retention.
+Adjacent shell URL segments are checked for a continuing authority before a
+quoted prefix is treated as an independent serialized value.
+Shell URL arguments additionally apply POSIX quote, escape and line-continuation
+rules before URL normalization. That argument-local pass maps matches back to
+original offsets and merges overlapping spans; single-quoted backslashes and
+separate source fields keep their literal boundaries.
+Quoted option segments retain their spaces while checking whether userinfo continues through
+an adjacent quote; ambiguous credential-bearing authorities are omitted as a unit.
+Suffixes remain part of that authority, without joining separate source fields
+or HTML links. Continuation results are cached per quote scope and share a
+bounded scan budget; an exhausted budget rejects or omits the candidate.
+Literal quotes inside actual userinfo remain protected. Candidate matching uses
+ordered quote scopes and bounded offset lookup rather than rescanning every
+quoted value or normalized suffix.
+Credential values beginning quoted text, objects or arrays retain lexical
+quote/escape and bracket state across lines, without retaining raw contents.
+The entire structured-value line is redacted, including inline object values.
+Unterminated quotes remain hidden; malformed or more than 16 nested containers
+are explicitly omitted through stream completion. An oversized line inside a
+pending structured value also keeps its unreviewable tail hidden.
+Continuation scanning preserves leading whitespace and consumes actual line
+breaks for escape handling. Closing a value reclassifies the remaining fields
+on that same line, and completed inline containers do not hide later credential
+keys or dangling assignments. Oversized command lines retain only a bounded
+eight-character scheme recognizer and authority flag while discarding chunks,
+so a URL beginning inside the oversized line cannot expose its next-line tail.
+Bearer/Basic prefixes are recognized before quoted or container values, including
+after a separately captured header. Standalone and valid serialized quoted
+schemes use the same redaction patterns.
+Oversized fragments advance the same bounded
+syntax state with output suppressed and without invented chunk-boundary newlines.
+The oversized line receives one explicit omission marker; a continuing value
+stays hidden until its real closing delimiter, and subsequent diagnostics remain
+readable. Whole discarded fragments are never retained; split-key recognition
+uses at most 128 characters of in-memory prefix context. Unclassified quoted
+keys/containers spanning discarded chunks are treated as opaque through their
+value closure. Completed values contribute only their remaining prefix context,
+not replayed quote contents.
+URL normalization and omission affect display only: syntax state advances over
+the original lines, including when URL buffering overflows or discards a
+continuation. Replacement markers never erase quote/key state.
+Complete tab/CR/LF-split URL schemes are normalized before scalar redaction can
+erase their prefix. Dangling fields and keys are recognized from raw syntax even
+after a header; trailing identifier scans use at most 128 characters. Escaped
+quoted schemes inside wrapped serialized output retain the enclosing quote state.
+When a URL reaches its delimiter on the buffer-limit line, following diagnostics
+remain readable rather than inheriting a completed URL's omission state.
+Known ADO HTTP 401 failures invalidate the shared token even when optional
+comments or images return partial evidence with a warning. An operation stops
+subsequent image reads with that rejected token; already-issued parallel metadata
+reads are not replayed. Image transport failures retain their HTTP status, and
+HTTP rejection takes precedence over an oversized error body so authentication
+failures do not remain cached. Non-authentication optional-read warnings retain
+their existing behavior.
+Security-specific signature/JWT checks use the same bounded valid-JSON decoder
+as runtime credential checks. Escaped signature keys and nested serialized
+values are classified before discovery output. Independently validated JSON
+string tokens cover unified diffs and prose/HTML-wrapped records; arbitrary
+source escapes outside valid tokens are not decoded. Exhaustion of the
+16-level decoding bound fails closed.
+Ambiguous quote boundaries are reconsidered as token starts, and invalid tokens
+do not consume later valid keys. Decoded key/separator and header-setter syntax
+is classified independently. Quote scanning exceeding 16 input lengths is
+omitted rather than allowing malformed output to cause unbounded work.
+Command key canonicalization uses that same resynchronizing token scanner,
+including fail-closed continuation state when its parsing budget is exhausted.
+Classification removes single added/deleted-line diff markers so a key and
+separator on different patch lines remain connected. Output formatting is
+unchanged; omitted command chunks strip a marker only at the physical line start.
+Escaped header-setter keys retain context across long intervening whitespace:
+classification scans backward over the already bounded input instead of
+silently truncating the call prefix. Only the three existing setter names match.
+Ordinary descriptions of key handling remain readable. Empty authorization
+function Jest mocks remain reviewable with LF or CRLF before the final object
+brace; argument-bearing mocks, chained mocks and actual header values remain
+sensitive. CodeQL action updates are grouped so init and analyze advance together
+to the same pinned revision rather than producing incompatible CI configuration.
 
 The optional `fixlab watch` entry point polls explicitly tagged ADO work items
 assigned to the authenticated Azure DevOps user (`@Me`)
@@ -36,6 +294,44 @@ before posting, so restarts deduplicate completed revisions and uncertain
 acknowledgements without silently rerunning interrupted work. This explicitly
 approved local session is separate from dashboard jobs and normal per-executor
 tool consent. Setup only supplies defaults; it never starts a watcher.
+
+ADO access tokens stay in process memory for at most five minutes and never past
+two minutes before the CLI-reported Unix expiry. Missing expiry disables reuse;
+HTTP 401 invalidates the retained token without replaying the failed request.
+Token acquisition retries one CLI timeout, distinguishes timeout from sign-in
+failure, and never records token output or raw CLI errors. A long-running watcher
+keeps failed read-only discovery, snapshot-pending and explicitly resumed job
+reads blocked until the next normal interval, with a readable sign-in diagnostic;
+it does not retry an investigation or uncertain write. Single-pass runs still
+fail explicitly. Status is `polling` until the reads finish; `idle` then records
+the checked work-item IDs and completion time, not merely successful startup.
+
+New readable attempts review at most 20 explicitly linked PRs in the configured
+repository before execution. Canonical URLs, state, title and target branch are
+retained in private history and bounded metadata is supplied as untrusted context
+for reconciling existing work. Non-trace comments use a concise format: finding,
+up to two verified PR links (active first), target mismatch, validation and next
+action. Full reports and version evidence remain in Watcher jobs. Trace feedback
+and pending historical deliveries retain their existing formats and fingerprints.
+An active or completed PR is never treated as proof of deployment or scanner
+clearance, and this read grants no authority to edit, retarget or merge it.
+
+If an executor emits one malformed final report, the watcher first verifies
+termination and releases its executor lease, then requests one reporting-only
+correction in the same runtime session using validation-only mode. The correction
+must use retained evidence without tools, repeated checks, source edits or new
+publication. The normal bounded result contract, version comparison and PR
+verification still apply. Multiple result frames, cancellation or unverified
+termination never trigger this correction. A second invalid report remains
+blocked; completed journal attempts are not replayed.
+Plain-language authorization limitations remain reportable; credential-like
+assignments, header values and other sensitive content still fail the existing
+runtime-text and command-output checks before reports are retained.
+Draft implementation jobs with valid repository configuration can start while
+live sign-in is unavailable, including after shared-checkout acquisition.
+Required local checks remain enforced; live checks retain their authentication
+requirements. Ready publication and explicit live/manual jobs still require
+their normal readiness checks.
 
 New attempts fetch the configured target into a private per-ticket ref without
 updating the watcher's branch, working files or shared remote-tracking refs.
@@ -57,8 +353,12 @@ to run `fixlab prepare --application=<frontend|backend|browser> --yes` with that
 snapshot's reviewed restore commands and
 confined working directories. This is included in the watcher approval preview;
 it does not run onboarding, application/browser startup or sign-in. Setup has a
-ten-minute restore-command budget divided between configured applications, with
-bounded owned-process termination grace. Each restore gets an independent attempt;
+ten-minute restore-command budget per configured application by default, with
+bounded owned-process termination grace. A reviewed
+`validation.dependencyRestoreTimeoutMinutes` integer from 1 to 60 can set a
+repository-specific per-application allowance; invalid values block preparation.
+Configuring additional applications does not
+shorten another application's allowance. Each restore gets an independent attempt;
 one missing folder, failure or timeout does not starve other applications.
 Setup records a separate passed/blocked prerequisite, not a passed test. Restore
 failures retain only bounded diagnostic codes in the review prompt; independent
@@ -97,6 +397,16 @@ analysis; only `needs-fix` continues in the same session, retaining its comparis
 through authentication pauses. A deployment gap requires a known, different
 deployed commit. Profile/helper approval, ordinary authentication, read-only
 business-data access and normal publication gates remain unchanged.
+An `unknown` version comparison retains the agent's evidence-backed summary
+instead of prepending generic uncertainty that obscures the finding. It still
+cannot enter the fix/PR phase. For security findings, the reporting prompt
+requires the advisory's explicit remediation or dismissal condition, the
+observed usage that matches it, and why that does or does not justify a source
+change. Indirect usage or a dismissed alert alone is insufficient. A supported
+no-code recommendation remains distinct from an existing source fix,
+deployment, scanner clearance or work-item closure; feedback names the next
+authorized reconciliation action and preserves missing evidence and actual
+validation limits.
 The fix handoff explicitly ends only the completed review phase's source/PR
 prohibitions; it does not widen runtime permissions. Agency resumes retain its
 own `--session-id` as well as the underlying Copilot `--resume` identity.
@@ -330,13 +640,20 @@ Authentication helper output is classified transiently into fixed reason codes
 and recovery guidance for missing dependencies/browser executables, busy
 profiles, sign-in/access restrictions, configuration errors, timeouts or unknown
 failures. Raw output is never returned, logged or persisted. Both dashboard and
-connected tools expose the safe reason; this neither retries authentication nor
+connected tools expose the safe reason, including sanitized local-portal
+authentication-module load failures; this neither retries authentication nor
 grants permissions or changes browser ownership.
 
 Native runtime request classification supplies redacted, reason-specific
 diagnostics and next steps. Authorization source identifiers are not credential
-values; authorization assignments/headers and credential solicitations remain
-protected. After managed policy resolves, the native SDK may reject one eligible
+values. Explicit C# `bool` declarations assigned the literal `true` or `false`
+remain reviewable even when the identifier contains `authorization`. Camel-case
+source properties containing `Authorization` assigned an empty `jest.fn()` also
+remain reviewable. Direct authorization keys, mock arguments/chained return values,
+dynamic or string assignments, authorization headers and credential solicitations
+remain protected. Oversized safe mocks still require the existing source-edit
+review; this classification change grants no permission or replay.
+After managed policy resolves, the native SDK may reject one eligible
 unreviewable operation with safe-recovery feedback automatically per executor.
 It creates no grant and never replays that operation. Human denials disable
 subsequent automatic recovery. Managed/sandbox restrictions, sensitive paths and
@@ -671,6 +988,79 @@ required authentication tools for this scope, rather than rejecting it for an
 unused backend or restore toolchain. Fix/checkout validation retains those
 checks. A deployed baseline cannot prove unpublished code or another PR commit.
 
+Optional `browserAutomation.targets` supplies at most eight named HTTPS
+non-production origins. Each target declares an approved `environment`, root
+`url` and repository-contained `statusPaths` separate from local and other
+target authentication. Canonical existing ancestors must stay within the browser
+working directory even when state files do not exist; dangling symbolic links
+are rejected before authentication. `dataSafety.productionAllowed` must be false. Dashboard
+`browserTarget` selection is admitted only for `playwright-only` and that exact
+environment. Authentication proof, browser ownership, saved jobs and compiled
+generated journeys all use the selected target. The executor receives
+`FIXLAB_BROWSER_TARGET`; local defaults are unchanged. Hosted generated
+configurations disable inherited Playwright `webServer` startup commands.
+Hosted checks never authorize writes or local fallback, and cannot validate
+unpublished changes.
+
+Native SDK tool starts and completions pass through a separate validated audit
+frame, not assistant text or `FIXLAB_ACTIVITY` summaries. The dashboard retains
+only bounded metadata: opaque call correlation IDs, recording timestamps, tool
+names, permitted source-path hints, safe argument-free commands, completion
+status and SDK committed-edit paths. It excludes arguments, returned content,
+diffs, browser state, protected paths and symlink escapes. Session startup uses
+the complete canonical local/hosted authentication-path set for native permission
+enforcement, audit validation and diagnostic capture, including inactive targets;
+protection does not wait until history export. Completed events can
+show committed edits even on partial failures. Audit metadata is persisted in
+job snapshots and exposed through a read-only job/instance-bound endpoint.
+Truncation and unavailable coverage are explicit. Stored event schemas remain
+strict, but historical path hints that become unsafe are omitted without
+discarding the event or preventing dashboard restoration. Job history resolves
+its checkout-local Git storage independently of cache fingerprints, so an
+unavailable content fingerprint disables cache reuse without hiding saved jobs.
+Dashboard polling serializes audit reads with a ten-second timeout and aborts
+stale requests when closing the panel or changing its pinned selection.
+
+The MCP audit tool returns sanitized structured data plus a text fallback and
+declares a static `ui://fixlab/job-audit` MCP App resource. UI metadata is offered
+only after client capability negotiation. The app uses the standard
+`ui/initialize`/`ui/notifications/initialized` handshake and parent-only
+postMessage JSON-RPC; it renders text without HTML interpolation and requests
+only its read-only audit tool on refresh or serial five-second polling while
+expanded. Hidden/closed views and failed reads stop automatic polling; retries
+remain explicit and bound to the same job. Its resource CSP permits no
+network connections, external assets or nested frames. Control tools are
+model-only. A supported VS Code host renders the audit inside Copilot Chat;
+other clients use the dashboard link. This does not replace host permission
+controls or provide a full, tamper-proof system audit.
+
+`fixlab dashboard --runtime copilot --diagnostics` separately opts into local
+postmortem capture for subsequent SDK executions. It records bounded complete
+allowlisted command excerpts and the validated tool audit stream, not raw CLI debug
+logs, arbitrary command arguments, tool response bodies, source code, hidden
+reasoning or browser state. The original CLI/SDK log level remains unchanged.
+Free-form prompt/assistant text is omitted, not classified by command names or
+credential patterns. Ordinary summaries and unknown command arguments are both
+unclassified; only an exact complete allowlisted command can be retained.
+The same policy revalidates historical captures at export. Audit HTTP/MCP reads
+and ZIP exports share current canonical local/hosted authentication-path
+filtering; a missing/invalid current profile prevents safe audit reads.
+Historical dashboard summaries omit raw execution audits from response copies.
+The persisted evidence remains intact and is available only through the dedicated
+audit endpoint's current authentication-path filtering, including after restart.
+Capture is private to the checkout's Git directory, rejects symbolic links and
+hard-linked files, and is limited to 20 job captures, 1000 events and 256 KiB per
+job. Old events are dropped with a visible count. Storage failures are explicit,
+not successful capture. Owned child dashboards inherit this explicit opt-in.
+The job/instance-bound diagnostics endpoint exports a local ZIP containing a
+manifest, captured JSONL events and projected validation statuses. Export
+revalidates/redacts retained content and does not execute work or upload data.
+Jobs without captured diagnostics cannot be reconstructed. Exports remain
+available after restart, but restarting without the flag does not enable new
+capture. The manifest identifies omissions; local review is required before
+sharing. This is diagnostic evidence, not proof every command or response was
+retained, and not a replacement for existing Copilot session exports.
+
 The SDK continues to load native Copilot configuration, tools and instructions,
 without a replacement system prompt or restricted tool list. FixLab supplies
 scope, safety, evidence and continuity guidance, not a separate cut-down coding
@@ -833,6 +1223,16 @@ API-only and unit-only profiles never infer browser startup from a gate's
 Interactive CLI sessions use the equivalent packaged agent guidance without
 adding component metadata to Windows' bounded interactive command line.
 
+The same shared guidance plans branch-aware regressions: trace overlapping
+conditions and earlier returns, then parameterize the nearest existing tests
+over the reported case and, where applicable, directly affected combined variants
+and one unchanged sibling. Assertions check observable values, not only successful responses or
+column labels. This is bounded coverage, not an exhaustive Cartesian matrix or
+an excuse to repeat unchanged successful checks. Read-only and explicitly
+deferred validation remain authoritative. CLI, dashboard and packaged/initialized
+agent contracts are covered by parity and generated-prompt regression tests;
+the guidance does not mechanically prove an agent's chosen coverage is complete.
+
 The dashboard job form does not request optional folder preflight. An API/control
 client can explicitly set job `permissionPreflight` to pause before executor
 admission and use the existing exact-folder review/approval flow. It grants nothing by
@@ -885,6 +1285,14 @@ An opt-in `worktreeSetup.mode: "shared"` profile lets sequential dashboard jobs
 reuse the selected checkout. Admission holds that same executor lease while
 checking cleanliness, refreshing the configured remote base and acquiring a
 job-specific branch. Its branch and base commit are persisted with the job.
+By default this preparation applies to `fix-and-validate`. The explicit shared
+profile option `worktreeSetup.refreshAllJobs: true` also prepares fresh
+`validate-only` and `playwright-only` jobs from the configured base, not an
+existing feature/PR branch. With `worktreeSetup.autoStash: true`, eligible
+tracked and untracked source changes are preserved in a verified, recorded
+stash before fetching; neither that stash nor old feature commits are applied
+to the new branch. Ignored dependencies, browser state and evidence remain.
+Onboarding's reuse plan reports which job modes will acquire fresh branches.
 Held/resumed jobs reacquire their saved branch without syncing it to the base;
 restarted jobs acquire a new branch. PRs can remain pending while another job
 uses the folder, but dirty files, in-progress Git operations and owned
@@ -1541,6 +1949,15 @@ and dependency restores are prepared there; source edits and other owners are
 preserved. Checkout-specific grants, credentials and successful gate evidence
 do not transfer. The browser and MCP follow that assignment. Gated jobs cannot
 switch checkouts through a validation request.
+Repository settings can opt in to `worktreeSetup.mode: "isolated"` with an
+explicit `baseBranch` and `remote` (default `origin`). Each new unpinned
+editing job fetches that base into a job-owned ref at execution time before
+recording its receipt. Fetch failure blocks assignment; source HEAD, edits,
+remote-tracking refs and FETCH_HEAD remain unchanged. Recovery reuses the
+receipt without fetching, and explicit commit pins take precedence. Existing
+profiles without this opt-in retain local-HEAD behavior. Fresh checkouts do
+not delete old job worktrees or repository files; existing owned-artifact
+cleanup remains separate from source preservation.
 Independent isolated jobs execute concurrently. A separate Git-common-directory
 reservation serializes local-stack/live gates, owned application startup and
 authentication. Waiting is cancellable and resumes automatically after verified

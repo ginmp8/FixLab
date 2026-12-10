@@ -4,14 +4,61 @@ import test from "node:test";
 import {
   createRuntimeRequestBridge,
   MAX_RUNTIME_REQUESTS,
+  NATIVE_RUNTIME_REVIEW_GUIDANCE,
   PERMISSION_RECOVERY_GUIDANCE,
   runtimeConversationQuestion,
   runtimePermissionPrompt,
   runtimeQuestionPrompt,
+  safeRuntimeText,
   validateRuntimeUsage
 } from "../dashboard/runtime-requests.js";
 import { createCopilotClient, extensionLaunchProvider, runCopilotSession } from "../dashboard/copilot-session.js";
 import { join, resolve } from "node:path";
+import { appendAuditEvent, auditToolEvent, retainedExecutionAudit } from "../dashboard/execution-audit.js";
+
+test("SDK audit events retain actual completion metadata without raw arguments, results or private paths", () => {
+  const repository = resolve(import.meta.dirname, "..");
+  const protectedPath = join(repository, "src", "session.js");
+  const audit = { events: [], dropped: 0 };
+  const start = auditToolEvent({ type: "tool.execution_start", data: {
+    toolCallId: "synthetic-call", toolName: "powershell",
+    arguments: { command: "npm test", path: "src\\example.js", token: "synthetic-private-value" }
+  } }, repository);
+  appendAuditEvent(audit, start, repository);
+  const complete = auditToolEvent({ type: "tool.execution_complete", data: {
+    toolCallId: "synthetic-call", success: false,
+    result: { content: "synthetic-private-value", detailedContent: "customer-payload-sentinel" },
+    fileEdits: [
+      { path: join(repository, "src", "example.js") },
+      { path: protectedPath },
+      { path: join(repository, ".auth", "state.json") },
+      { path: resolve(repository, "..", "outside.js") },
+      { path: "src\\..\\..\\outside.js" }
+    ]
+  } }, repository, [protectedPath]);
+  appendAuditEvent(audit, complete, repository);
+  assert.equal(audit.events[1].tool, "powershell");
+  assert.equal(audit.events[1].status, "failed");
+  assert.equal(audit.events[1].command, "npm test");
+  assert.deepEqual(audit.events[1].paths, [join("src", "example.js")]);
+  assert.equal(audit.events[1].committedEdits, true, "partial failures may still commit a file edit");
+  assert.doesNotMatch(JSON.stringify(audit), /synthetic-private-value|customer-payload-sentinel|session\.js|outside\.js|\.auth/);
+  assert.equal(auditToolEvent({ type: "assistant.message", data: { content: "Claimed edit" } }, repository), null);
+  assert.equal(auditToolEvent({ type: "tool.execution_start", data: {
+    toolCallId: "unsafe-command", toolName: "powershell",
+    arguments: { command: "curl https://private.example.test/data -H 'Authorization: Bearer secret-value'" }
+  } }, repository).command, null);
+  assert.throws(() => appendAuditEvent(audit, { ...start, rawResult: "unsafe" }, repository), /unsafe/);
+  assert.throws(() => retainedExecutionAudit({ events: [{ ...start, rawResult: "unsafe" }], dropped: 0 }, repository), /unsafe/);
+  assert.throws(() => retainedExecutionAudit({ events: [{ ...start, paths: [null] }], dropped: 0 }, repository), /unsafe/);
+  const newlyProtected = retainedExecutionAudit(audit, repository, [join(repository, "src")]);
+  assert.equal(newlyProtected.events.length, audit.events.length);
+  assert.deepEqual(newlyProtected.events[0].paths, []);
+  assert.throws(() => appendAuditEvent(audit, start, repository, [join(repository, "src")]), /unsafe/);
+  for (let index = 0; index < 150; index += 1) { appendAuditEvent(audit, start, repository); }
+  assert.ok(audit.dropped > 0);
+  assert.deepEqual(retainedExecutionAudit(audit, repository), audit);
+});
 
 test("native SDK accepts default and experimental protocol-4 client settings", async () => {
   for (const model of [undefined, "hydrafusion"]) {
@@ -112,6 +159,22 @@ test("authorization source identifiers are reviewable without exposing authoriza
   });
   assert.equal(prompt.canApprove, true);
   assert.equal(prompt.canUseFileTrust, true);
+  for (const diff of [
+    'const contacts = ["https://example.invalid","support@example.invalid"];',
+    'const contacts = ["https://example.invalid","mailto:support@example.invalid"];',
+    JSON.stringify('const contacts = ["https://example.invalid","support@example.invalid"];'),
+    JSON.stringify(JSON.stringify('const contacts = ["https://example.invalid","support@example.invalid"];')),
+    "const contacts = ['https://example.invalid','support@example.invalid'];",
+    'const contacts = {"https://example.invalid":"support@example.invalid"};',
+    "const contacts = {'https://example.invalid':'support@example.invalid'};",
+    'const url="https://example.invalid",owner="support@example.invalid";',
+    '<a href="https://example.invalid">support@example.invalid</a>',
+    "<a href='https://example.invalid'>support@example.invalid</a>"
+  ]) {
+    const safe = runtimePermissionPrompt({ kind: "write", fileName: "test.js", diff });
+    assert.equal(safe.canApprove, true, diff);
+    assert.equal(safe.canUseFileTrust, true, diff);
+  }
   const state = fixture();
   state.bridge.receive({ ...prompt, id: randomUUID() });
   assert.equal(state.requests[0].canApprove, true);
@@ -128,6 +191,26 @@ test("authorization source identifiers are reviewable without exposing authoriza
     'xhr.setRequestHeader("Authorization", "Basic synthetic-private-value");',
     JSON.stringify({ source: 'headers["Authorization"] = "Basic synthetic-private-value";' }),
     JSON.stringify(JSON.stringify({ source: 'headers.set("Authorization", "Basic synthetic-private-value");' })),
+    '{"Account\\u004bey":"synthetic-private-value"}',
+    '{"Acc\\u0065ssKey":"synthetic-private-value"}',
+    '@@ -1 +1 @@\n-{}\n+{"Account\\u004bey":"synthetic-private-value"}',
+    'Recorded change: {"Acc\\u0065ssKey":"synthetic-private-value"}',
+    `Recorded change: ${JSON.stringify('{"Account\\u004bey":"synthetic-private-value"}')}`,
+    'Recorded "change: {"Account\\u004bey":"synthetic-private-value"}',
+    '@@ -1 +1 @@\n+const value = "unfinished\n+{"Acc\\u0065ssKey":"synthetic-private-value"}',
+    `Recorded "unfinished\n${'\\"'.repeat(32)}{"Account\\u004bey":"synthetic-private-value"}`,
+    '+  "Account\\u004bey"\n+  : "synthetic-private-value"',
+    `Recorded "change: headers.set(${" ".repeat(127)}"Authorizatio\\u006e", "synthetic-private-value");`,
+    `Recorded "change: headers.${" ".repeat(200)}append(${" ".repeat(200)}"Authorizatio\\u006e", "synthetic-private-value");`,
+    "https://reviewer:synthetic-private-value\t@example.invalid",
+    'https://reviewer:space synthetic-private-value"tail@example.invalid/path',
+    "See https://review er:synthetic-private-value@example.invalid/path",
+    "https://reviewer:\nsynthetic-private-value\"tail@example.invalid/path",
+    "https://reviewer:\nsynthetic-private-value'tail@example.invalid/path",
+    '{"https://reviewer:synthetic-private-value@example.invalid": "label"}',
+    'Recorded "change: {"url":"https://reviewer:synthetic-private-value@example.invalid"}',
+    JSON.stringify({ url: "https://reviewer:synthetic-private-value\"tail@example.invalid" }),
+    "const url = 'https://reviewer:synthetic-private-value@example.invalid';",
     `const value = "Basic ${encoded}";`
   ]) {
     for (const padding of ["", " ".repeat(9000)]) {
@@ -137,6 +220,13 @@ test("authorization source identifiers are reviewable without exposing authoriza
       assert.ok(hidden.blockedReasons.includes("sensitive-content"));
       assert.doesNotMatch(hidden.details, /synthetic-private-value/u);
       assert.equal(hidden.details.includes(encoded), false);
+      if (diff.includes("\n+  :") || diff.startsWith('Recorded "change: headers.')) {
+        const guarded = fixture();
+        const id = randomUUID();
+        guarded.bridge.receive({ ...hidden, id });
+        assert.equal(guarded.requests[0].canApprove, false);
+        assert.throws(() => guarded.bridge.respond(id, { action: "allow" }), /not available/u);
+      }
     }
   }
   for (const question of ["Provide your authorization header", "What is your authorization?"]) {
@@ -148,6 +238,186 @@ test("authorization source identifiers are reviewable without exposing authoriza
   });
   assert.deepEqual(oversized.blockedReasons, ["oversized"]);
   assert.equal(oversized.canUseFileTrust, true);
+});
+
+test("shell URL authorities retain credential checks across adjacent quoted segments", () => {
+  const commands = [];
+  commands.push('node inspect.mjs --url="https://reviewer:space synthetic-private-value@example.invalid/path"');
+  commands.push("node inspect.mjs --url='https://reviewer:space synthetic-private-value@example.invalid/path'");
+  commands.push("https://reviewer:space synthetic-private-value@example.invalid/path");
+  commands.push('node inspect.mjs --url="https://review er:space synthetic-private-value@example.invalid/path"');
+  commands.push("https://review er:space synthetic-private-value@example.invalid/path");
+  commands.push(`node inspect.mjs --url="https://reviewer:synthetic-private-value":'suffix withspace@example.invalid'`);
+  commands.push('node inspect.mjs --url="https://reviewer:space synthetic-private-value"@example.invalid/path');
+  commands.push(`node inspect.mjs "https://reviewer:synthetic-private-value":'suffix withspace@example.invalid'`);
+  commands.push('node inspect.mjs "https://reviewer:space synthetic-private-value"@example.invalid/path');
+  commands.push('https://reviewer:space synthetic-private-value"tail@example.invalid/path');
+  commands.push("See https://review er:synthetic-private-value@example.invalid/path");
+  for (const delimiter of ["/\\", "\\\\", "/", "", "///"]) {
+    commands.push(`https:${delimiter}reviewer:synthetic-private-value@example.invalid/path`);
+    commands.push(`node inspect.mjs --url='https:${delimiter}reviewer:synthetic-private-value@example.invalid/path'`);
+  }
+  commands.push("https://reviewer:first@\nsynthetic-private-value@example.invalid/path");
+  commands.push(String.raw`node inspect.mjs --url=https://reviewer:synthetic-private-value\@example.invalid/path`);
+  commands.push(String.raw`node inspect.mjs --url=h\ttps://reviewer:synthetic-private-value@example.invalid/path`);
+  commands.push(String.raw`URL=https://reviewer:synthetic-private-value\@example.invalid/path node inspect.mjs`);
+  commands.push(String.raw`node inspect.mjs --source.url=https://reviewer:synthetic-private-value\@example.invalid/path`);
+  commands.push('node inspect.mjs --url="https://reviewer:synthetic-private-\\\nvalue@example.invalid/path"');
+  commands.push("node inspect.mjs ht\\\ntps://reviewer:synthetic-private-value@example.invalid/path");
+  for (const quote of ['"', "'"]) {
+    for (const suffix of [
+      ":suffix@example.invalid",
+      ':"suffix"@example.invalid',
+      ":'suffix'@example.invalid",
+      ':"suffix@example.invalid"',
+      ':"suffix@tail@example.invalid"',
+      ":suffix,\tcontinued@example.invalid"
+    ]) {
+      commands.push(`node inspect.mjs --url=${quote}https://reviewer:synthetic-private-value${quote}${suffix}`);
+    }
+  }
+  commands.push('"https://reviewer:synthetic-private-value":suffix@example.invalid');
+  for (const command of commands) {
+    for (const text of [command, JSON.stringify(command), JSON.stringify(JSON.stringify(command))]) {
+      assert.equal(safeRuntimeText(text), false, "Adjacent shell segments must not hide URL userinfo.");
+    }
+    const prompt = runtimePermissionPrompt({ kind: "shell", fullCommandText: command });
+    assert.equal(prompt.canApprove, false);
+    assert.equal(prompt.canUseFileTrust, false);
+    assert.ok(prompt.blockedReasons.includes("sensitive-content"));
+    assert.doesNotMatch(prompt.details, /synthetic-private-value/);
+  }
+  for (const command of [
+    'node inspect.mjs --url="https://example.invalid" --owner="support@example.invalid"',
+    'node inspect.mjs --url="https://example.invalid/path" --owner="support@example.invalid"',
+    "node inspect.mjs --url=https://example.invalid:443 --owner=support@example.invalid",
+    'node inspect.mjs "https://example.invalid" "support@example.invalid"',
+    String.raw`node inspect.mjs --url='https:/\example.invalid/path' --owner='support@example.invalid'`,
+    String.raw`node inspect.mjs --url='https:\\example.invalid/path' --owner='support@example.invalid'`,
+    String.raw`node inspect.mjs --url=https://example.invalid\?q=value --owner=support@example.invalid`,
+    String.raw`node inspect.mjs --url='https://example.invalid\path' --owner='support@example.invalid'`,
+    `node inspect.mjs --url="https://example.invalid/path":'suffix withspace@example.invalid'`
+  ]) {
+    assert.equal(safeRuntimeText(command), true);
+    assert.equal(runtimePermissionPrompt({ kind: "shell", fullCommandText: command }).canApprove, true);
+  }
+});
+
+test("typed boolean authorization state is reviewable without exposing credential assignments", () => {
+  for (const diff of [
+    "bool operationAuthorization = false;",
+    "private readonly bool hasAuthorization = true;",
+    "bool\toperationAuthorization = false;",
+    "\tbool operationAuthorization\t=\tfalse\t;",
+    "class Example {\nbool operationAuthorization = false;\n}",
+    "class Example {\r\n\tbool\toperationAuthorization = true;\r\n}"
+  ]) {
+    const prompt = runtimePermissionPrompt({ kind: "write", fileName: "PermissionExample.cs", diff });
+    assert.equal(prompt.canApprove, true);
+    assert.equal(prompt.canUseFileTrust, true);
+    const state = fixture();
+    state.bridge.receive({ ...prompt, id: randomUUID() });
+    assert.equal(state.requests[0].canApprove, true);
+    assert.match(state.requests[0].details, /bool/);
+  }
+  for (const diff of [
+    'bool operationAuthorization = "synthetic-private-value";',
+    "bool operationAuthorization = ReadValue();",
+    "bool operationAuthorization: false;",
+    "bool operationAuthorization = falseValue;",
+    'bool operationAuthorization = false;\nAuthorization: synthetic-private-value',
+    'bool operationAuthorization = false;\nconst token = "synthetic-private-value";',
+    'bool\toperationAuthorization = false;\nAuthorization: synthetic-private-value',
+    "string operationAuthorization = false;",
+    "bool\toperationAuthorization = ReadValue();",
+    "bool\\toperationAuthorization = false;",
+    "\\nbool operationAuthorization = false;",
+    JSON.stringify({ source: "bool\toperationAuthorization = false;", Authorization: "synthetic-private-value" }),
+    'headers["Authorization"] = false;'
+  ]) {
+    const prompt = runtimePermissionPrompt({ kind: "write", fileName: "PermissionExample.cs", diff });
+    assert.equal(prompt.canApprove, false);
+    assert.equal(prompt.canUseFileTrust, false);
+    assert.ok(prompt.blockedReasons.includes("sensitive-content"));
+    assert.doesNotMatch(prompt.details, /synthetic-private-value/);
+  }
+});
+
+test("empty Jest function properties remain reviewable without permitting authorization values", () => {
+  for (const source of [
+    "jest.mock('./access', () => ({ checkOperationAuthorizationAsync: jest.fn(), }));",
+    "const access = { verifyAuthorization: jest.fn() };",
+    "const access = {\n\tcheckAuthorization:\tjest.fn()\t,\n};",
+    "const access = {\n\tcheckAuthorization: jest.fn()\n};",
+    "const access = {\r\n\tcheckAuthorization: jest.fn()\r\n};"
+  ]) {
+    for (const padding of ["", " ".repeat(9000)]) {
+      const prompt = runtimePermissionPrompt({ kind: "write", fileName: "src/access.test.ts", diff: padding + source });
+      assert.equal(prompt.canUseFileTrust, true);
+      assert.equal(prompt.canApprove, padding.length === 0);
+      if (padding) { assert.deepEqual(prompt.blockedReasons, ["oversized"]); }
+    }
+  }
+  for (const source of [
+    "const headers = { Authorization: jest.fn() };",
+    "const headers = { authorization: jest.fn() };",
+    'const access = { checkAuthorization: jest.fn("synthetic-private-value") };',
+    'const access = { checkAuthorization: jest.fn().mockReturnValue("synthetic-private-value") };',
+    'const access = { checkAuthorization: jest.fn()\n.mockReturnValue("synthetic-private-value") };',
+    "const access = { checkAuthorization: jest.fn(dynamicValue) };",
+    "const checkAuthorization = jest.fn();",
+    'const headers = { "checkAuthorization": "jest.fn()" };',
+    'const access = { checkAuthorization: jest.fn(), Authorization: "synthetic-private-value" };',
+    'const access = { checkAuthorization: jest.fn(), token: "synthetic-private-value" };',
+    'const access = { checkAuthorization: jest.fn() }; headers.set("Authorization", "synthetic-private-value");'
+  ]) {
+    for (const padding of ["", " ".repeat(9000)]) {
+      const prompt = runtimePermissionPrompt({ kind: "write", fileName: "src/access.test.ts", diff: padding + source });
+      assert.equal(prompt.canApprove, false);
+      assert.equal(prompt.canUseFileTrust, false);
+      assert.ok(prompt.blockedReasons.includes("sensitive-content"));
+      assert.doesNotMatch(prompt.details, /synthetic-private-value/);
+    }
+  }
+});
+
+test("report-only SDK resumes disable every tool and reject inherited broad approval", async () => {
+  let resumed = false;
+  await runCopilotSession({
+    repository: "synthetic-repository", sessionId: randomUUID(), resume: true,
+    prompt: "Correct only the retained report.", reportOnly: true, toolApprovalMode: "allow-all"
+  }, {
+    client: {
+      async start() {},
+      async resumeSession(_id, options) {
+        resumed = true;
+        assert.deepEqual(options.tools.availableTools, []);
+        assert.equal(options.tools.search.enabled, false);
+        assert.equal(options.tools.definitions, undefined);
+        return {
+          rpc: managedPolicyRpc(), on() {},
+          async sendAndWait({ prompt }) {
+            assert.equal(prompt, "Correct only the retained report.");
+            for (const request of [
+              { kind: "shell", fullCommandText: "git push" },
+              { kind: "write", fileName: "source.js", diff: "new source" },
+              { kind: "read", path: "source.js" },
+              { kind: "mcp", serverName: "custom", toolName: "publish" }
+            ]) {
+              assert.deepEqual(await options.permissions.onRequest(request), { kind: "reject" });
+              assert.equal((await options.hooks.onPreToolUse({
+                toolName: request.kind, toolArgs: {}
+              }, { sessionId: "synthetic-session" })).permissionDecision, "deny");
+            }
+          }
+        };
+      },
+      async stop() { return []; }
+    },
+    ask() { assert.fail("Reporting correction must not ask for tool access."); },
+    output() {}
+  });
+  assert.equal(resumed, true);
 });
 
 test("guided recovery denies only the exact request, never creates a grant and cannot be replayed", () => {
@@ -226,6 +496,7 @@ test("SDK automatically rejects one unreviewable operation for safe recovery bef
           assert.equal(first.kind, "reject");
           assert.match(first.feedback, /FixLab rejected an unreviewable operation/u);
           assert.match(first.feedback, /Do not replay, encode, conceal, split or repackage/u);
+          assert.ok(first.feedback.includes(NATIVE_RUNTIME_REVIEW_GUIDANCE));
           assert.equal(decisions, 0);
           assert.deepEqual(await options.permissions.onRequest({ kind: "shell", fullCommandText: "x".repeat(8193) }),
             { kind: "reject", feedback: PERMISSION_RECOVERY_GUIDANCE });
@@ -592,7 +863,7 @@ for (const resume of [false, true]) {
       rpc: managedPolicyRpc(),
       on(listener) { events.push(listener); },
       async sendAndWait(input) {
-        assert.equal(input.prompt, "Synthetic native-bridge scenario.");
+        assert.equal(input.prompt, `Synthetic native-bridge scenario.\n\n${NATIVE_RUNTIME_REVIEW_GUIDANCE}`);
         const permission = await config.permissions.onRequest({
           kind: "shell", fullCommandText: "npm test", managedApprovalRequired: true
         });
@@ -635,6 +906,61 @@ for (const resume of [false, true]) {
     assert.deepEqual(config.filesystem.additionalDirectories, ["reviewed-directory"]);
     assert.deepEqual(output, [{ stream: "stdout", text: "Scenario complete." }]);
   });
+
+  test(`SDK ${resume ? "resumed" : "fresh"} session can await proposal review after denial without granting tool access`, async () => {
+    let options;
+    let stopped = false;
+    let answerQuestion;
+    let questionArrived;
+    const waiting = new Promise((resolve) => { questionArrived = resolve; });
+    const answer = new Promise((resolve) => { answerQuestion = resolve; });
+    const decisions = [];
+    const session = {
+      rpc: managedPolicyRpc(), on() {},
+      async sendAndWait({ prompt }) {
+        assert.match(prompt, /canReviewPermissions is only a pending legacy folder-review indicator/u);
+        assert.match(prompt, /non-executing proposal, not a permission grant/u);
+        assert.match(prompt, /Respect every earlier denial/u);
+        assert.deepEqual(await options.permissions.onRequest({
+          kind: "shell", fullCommandText: "npm test", managedApprovalRequired: true
+        }), { kind: "reject" });
+        assert.deepEqual(await options.interaction.onUserInputRequest({
+          question: "Review a non-executing proposal to use a different existing test?",
+          choices: ["Review proposal", "Keep blocked"]
+        }), { answer: "Review proposal", wasFreeform: false });
+        assert.deepEqual(await options.permissions.onRequest({
+          kind: "shell", fullCommandText: "npm run test:focused", managedApprovalRequired: true
+        }), { kind: "reject" });
+      }
+    };
+    const startSession = async (...args) => { options = args.at(-1); return session; };
+    const run = runCopilotSession({
+      sessionId: randomUUID(), repository: "synthetic-repository", resume,
+      prompt: "Retained decision: the earlier command was denied; no legacy review is pending."
+    }, {
+      client: {
+        async start() {}, createSession: startSession, resumeSession: startSession,
+        async stop() { stopped = true; return []; }
+      },
+      async ask(request) {
+        decisions.push(request.kind);
+        if (request.kind === "permission") { return { action: "deny" }; }
+        questionArrived();
+        return answer;
+      },
+      output() {}
+    });
+    try {
+      await Promise.race([waiting, run.then(() => assert.fail("The proposal question was never requested."))]);
+      assert.equal(stopped, false);
+      assert.deepEqual(decisions, ["permission", "question"]);
+    } finally {
+      answerQuestion({ action: "answer", answer: "Review proposal", wasFreeform: false });
+      await run;
+    }
+    assert.deepEqual(decisions, ["permission", "question", "permission"]);
+    assert.equal(stopped, true);
+  });
 }
 
 test("SDK denial, cancelled questions and shutdown errors are not approvals", async () => {
@@ -658,6 +984,8 @@ test("SDK output preserves final messages and cumulative usage on resume", async
   let listener;
   const output = [];
   const usageSnapshots = [];
+  const audit = [];
+  const diagnostics = [];
   const client = {
     async start() {},
     async resumeSession() {
@@ -665,6 +993,12 @@ test("SDK output preserves final messages and cumulative usage on resume", async
         rpc: managedPolicyRpc(),
         on(value) { listener = value; },
         async sendAndWait() {
+          listener({ type: "tool.execution_start", data: {
+            toolName: "rg", toolCallId: "sdk-search", arguments: { pattern: "private-query-sentinel" }
+          } });
+          listener({ type: "tool.execution_complete", data: {
+            toolCallId: "sdk-search", success: true, result: { content: "private-result-sentinel" }
+          } });
           listener({ type: "assistant.message", data: { content: "Final message without streaming." } });
           listener({ type: "assistant.usage", data: {
             inputTokens: 30, cacheReadTokens: 12, cacheWriteTokens: 5, outputTokens: 7
@@ -676,9 +1010,13 @@ test("SDK output preserves final messages and cumulative usage on resume", async
   };
   await runCopilotSession({
     resume: true,
+    diagnostics: true,
+    prompt: "Inspect this synthetic feature. token=synthetic-secret-value",
     usage: { inputTokens: 100, cachedInputTokens: 20, cacheWriteTokens: 3, outputTokens: 10 }
   }, {
     client, ask() {}, output: (stream, text) => output.push(text),
+    onAudit: (event) => audit.push(event),
+    onDiagnostic: event => diagnostics.push(event),
     onUsage(usage) { usageSnapshots.push(usage); }
   });
   assert.equal(output[0], "Final message without streaming.");
@@ -686,6 +1024,15 @@ test("SDK output preserves final messages and cumulative usage on resume", async
     inputTokens: 130, cachedInputTokens: 32, cacheWriteTokens: 8, outputTokens: 17
   });
   assert.doesNotMatch(output.join(""), /Tokens\s+\u2191/);
+  assert.deepEqual(audit.map(event => event.phase), ["started", "completed"]);
+  assert.doesNotMatch(JSON.stringify(audit), /private-query-sentinel|private-result-sentinel/);
+  assert.deepEqual(diagnostics.map(event => event.kind), ["prompt", "response"]);
+  assert.equal(diagnostics[1].text, "[Unclassified diagnostic content omitted]");
+  assert.doesNotMatch(JSON.stringify(diagnostics), /synthetic-secret-value|private-query-sentinel|private-result-sentinel/);
+  await runCopilotSession({ resume: true, prompt: "Default capture remains off." }, {
+    client, ask() {}, output() {},
+    onDiagnostic() { assert.fail("Diagnostics must not be emitted without opt-in."); }
+  });
 });
 
 test("SDK extension discovery retains the official bootstrap within owned containment", async () => {

@@ -17,6 +17,7 @@ import { PassThrough } from "node:stream";
 import test, { after } from "node:test";
 import {
   executeStructuredCommand,
+  createCommandOutputRedactor,
   resolveWindowsAzureCommand,
   parseStructuredCommandArguments
 } from "../bin/structured-command.js";
@@ -132,12 +133,91 @@ test("structured execution keeps compact diagnostics and redacted evidence", asy
             "console.log('token=super-secret-value');",
             "console.log('Authorization: Bearer bearer-secret-value');",
             "console.log(JSON.stringify({token:'json-secret-value'}));",
+            `console.log(${JSON.stringify('{"Account\\u004bey":"encoded-account-private-value"}')});`,
+            `console.log(${JSON.stringify('{"Acc\\u0065ssKey":"encoded-access-private-value"}')});`,
+            `console.log(${JSON.stringify(JSON.stringify('{"Account\\u004bey":"encoded-nested-private-value"}'))});`,
+            `console.log(${JSON.stringify("https://reviewer:url-tab-private-value\t@example.invalid")});`,
+            `console.log(${JSON.stringify('node inspect.mjs --url="https://reviewer:space url-space-private-value@example.invalid/path"')});`,
+            `console.log(${JSON.stringify("https://reviewer:space url-space-private-value@example.invalid/path")});`,
+            `console.log(${JSON.stringify(`node inspect.mjs --url="https://reviewer:url-segment-private-value":'suffix withspace@example.invalid'`)});`,
+            `console.log(${JSON.stringify('node inspect.mjs --url="https://reviewer:space url-segment-private-value"@example.invalid/path')});`,
+            `console.log(${JSON.stringify('https://reviewer:space url-boundary-private-value"tail@example.invalid/path')});`,
+            `console.log(${JSON.stringify("See https://review er:url-boundary-private-value@example.invalid/path")});`,
+            `console.log(${JSON.stringify("https://reviewer:space stream-url-private-value\nsuffix@example.invalid/path")});`,
+            `console.log(${JSON.stringify('node inspect.mjs --url="https://reviewer:space stream-url-private-value\nsuffix"@example.invalid/path')});`,
+            `console.log(${JSON.stringify("See https://review er:stream-url-private-value\nsuffix@example.invalid/path")});`,
+            `console.log(${JSON.stringify(String.raw`https:/\reviewer:url-delimiter-private@example.invalid/path`)});`,
+            `console.log(${JSON.stringify(String.raw`https:\\reviewer:url-delimiter-private@example.invalid/path`)});`,
+            `console.log(${JSON.stringify("https:/reviewer:url-delimiter-private@example.invalid/path")});`,
+            `console.log(${JSON.stringify("https:reviewer:url-delimiter-private@example.invalid/path")});`,
+            `console.log(${JSON.stringify("https://reviewer:first@\nstream-multi-at-private@example.invalid/path")});`,
+            `console.log(${JSON.stringify(String.raw`node inspect.mjs --url=https://reviewer:shell-escaped-private\@example.invalid/path`)});`,
+            `console.log(${JSON.stringify(String.raw`node inspect.mjs --url=h\ttps://reviewer:shell-escaped-private@example.invalid/path`)});`,
+            `console.log(${JSON.stringify('node inspect.mjs --url="https://reviewer:shell-continuation-private\\\nsuffix@example.invalid/path"')});`,
+            `console.log(${JSON.stringify("node inspect.mjs ht\\\ntps://reviewer:shell-scheme-private@example.invalid/path")});`,
+            `console.log(${JSON.stringify('{\n  "Account\\u004bey": "pretty-account-private-value"\n}')});`,
+            `console.log(${JSON.stringify('{\n  "Acc\\u0065ssKey":\n    "split-access-private-value"\n}')});`,
+            `console.log(${JSON.stringify("password=\nline-private-value")});`,
+            `console.log(${JSON.stringify("--password\nargument-line-private-value")});`,
+            `console.log(${JSON.stringify('{\n  "Account\\u004bey"\n  : "key-separator-private-value"\n}')});`,
+            `console.log(${JSON.stringify('{\n  "Acc\\u0065ssKey"\n\n  :\n\n  "key-value-separator-private-value"\n}')});`,
+            `console.log(${JSON.stringify("_password\n=\nplain-key-separator-private-value")});`,
+            `console.log(${JSON.stringify("{\n  'token'\n  : 'single-key-private'\n}")});`,
+            `console.log(${JSON.stringify("+ 'AccessKey'\n+\n+ :\n+\n+ 'single-diff-private'")});`,
+            `console.log(${JSON.stringify("'password'\n=\n'single-value-private'")});`,
+            `console.log(${JSON.stringify("'token'\nReadable after single-quoted key discussion.")});`,
+            `console.log(${JSON.stringify("https://reviewer:\nurl-line-private-value@example.invalid")});`,
+            `console.log(${JSON.stringify("ht\ntps://reviewer:scheme-line-private-value@example.invalid")});`,
+            `console.log(${JSON.stringify("Authorization:\nBearer\nauth-line-private-value")});`,
+            `console.log(${JSON.stringify("Authorization: Bearer\nscheme-on-header-private-value")});`,
+            `console.log(${JSON.stringify('{"token": {\n  "opaque": "nested-container-private-value",\n  "nested": ["nested-array-private-value"]\n}}')});`,
+            `console.log(${JSON.stringify('"Account\\u004bey":\n[\n  {"value": "pending-container-private-value"}\n]')});`,
+            `console.log(${JSON.stringify('password="quoted-prefix\nquoted-continuation-private-value\\"escaped-tail\nquoted-last-private-value"')});`,
+            `console.log(${JSON.stringify('https://reviewer:\nquote-private"\ntail@example.invalid/path')});`,
+            `console.log(${JSON.stringify('password="start\\\n \\"continued\nwhitespace-continuation-private"')});`,
+            `console.log(${JSON.stringify('token: {}, password: "start\nlater-field-private"')});`,
+            `console.log(${JSON.stringify('password="start\nend", token: {\n"opaque": "closing-line-private"\n}')});`,
+            `console.log(${JSON.stringify('token:\n"safe", password:\nlater-dangling-private')});`,
+            `console.log(${JSON.stringify('Authorization: Bearer "start\nscheme-quoted-private"')});`,
+            `console.log(${JSON.stringify('Authorization:\nBasic "start\npending-scheme-quoted-private"')});`,
+            `console.log(${JSON.stringify('Basic "start\nstandalone-scheme-private"')});`,
+            `console.log(${JSON.stringify(JSON.stringify('Bearer "serialized-scheme-private"'))});`,
+            `console.log(${JSON.stringify(`password="https://reviewer:\n${"opaque\n".repeat(20)}some/path\noverflow-quoted-private\nend"\nReadable after quote overflow.`)});`,
+            `console.log(${JSON.stringify("ht\ttps://reviewer:scheme-tab-private@example.invalid")});`,
+            `console.log(${JSON.stringify(JSON.stringify("ht\ttps://reviewer:serialized-tab-private@example.invalid"))});`,
+            `console.log(${JSON.stringify("password=ht\ttps://reviewer:field-tab-private@example.invalid")});`,
+            `console.log(${JSON.stringify("--password ht\ttps://reviewer:argument-tab-private@example.invalid")});`,
+            `console.log(${JSON.stringify("Authorization: Bearer synthetic password:\nheader-dangling-private")});`,
+            `console.log(${JSON.stringify("Authorization: Bearer synthetic password\n:\nheader-key-private")});`,
+            `console.log(${JSON.stringify(JSON.stringify('Bearer "start\nserialized-stream-private"').replace("\\n", "\n"))});`,
+            `console.log(${JSON.stringify('Recorded "change: {"Account\\u004bey":"quote-record-private"}')});`,
+            `console.log(${JSON.stringify('Recorded "unfinished\n{"Acc\\u0065ssKey":"quote-prefix-private"}')});`,
+            `console.log(${JSON.stringify('+ "Account\\u004bey"\n+ :\n+ diff-separator-private')});`,
+            `console.log(${JSON.stringify(`https://reviewer:\n${"opaque\n".repeat(15)}stream-limit-private@example.invalid/path\nReadable after URL line limit.`)});`,
+            `console.log(${JSON.stringify("Authorization: Bearer synthetic NormalLabel:\nReadable after non-secret header field.")});`,
+            `console.log(${JSON.stringify('const contacts = ["https://example.invalid","support@example.invalid"];')});`,
+            `console.log(${JSON.stringify('const contacts = ["https://example.invalid","mailto:support@example.invalid"];')});`,
+            `console.log(${JSON.stringify(JSON.stringify('const contacts = ["https://example.invalid","support@example.invalid"];'))});`,
+            `console.log(${JSON.stringify("<a href='https://example.invalid'>support@example.invalid</a>")});`,
+            `console.log(${JSON.stringify('{"https://reviewer:uri-key-private@example.invalid": "label"}')});`,
+            `console.log(${JSON.stringify('Recorded "change: {"url":"https://reviewer:uri-quote-prefix-private@example.invalid"}')});`,
+            `console.log(${JSON.stringify('node inspect.mjs --url="https://reviewer:uri-shell-segment-private":suffix@example.invalid')});`,
+            `console.log(${JSON.stringify("node inspect.mjs --url='https://reviewer:uri-single-segment-private':suffix@example.invalid")});`,
+            `console.log(${JSON.stringify('node inspect.mjs --url="https://reviewer:uri-quoted-tail-private":"suffix@example.invalid"')});`,
+            `console.log(${JSON.stringify('node inspect.mjs --url="https://reviewer:synthetic":"first@uri-last-at-private@example.invalid"')});`,
+            "console.log('Safe local http://localhost:3000');",
+            "console.log('Readable after local address.');",
+            `console.log(${JSON.stringify('"AccountKey"\nReadable diagnostic after a key discussion')});`,
+            `console.log(${JSON.stringify('{"password":"quote-prefix\\"json-tail-private-value"}')});`,
+            `console.log(${JSON.stringify('password="quote-prefix\\"plain-tail-private-value"')});`,
             "console.log('# tests 116');",
             "console.log('# pass 114');",
             "console.log('# fail 1');",
             "console.log('# cancelled 1');",
             "console.log('# skipped 0');",
             "console.error('error TS1234: expected value');",
+            `process.stdout.write(${JSON.stringify('{\n  "Acc\\u0065ssKey"\n\n')});`,
+            `setTimeout(() => process.stdout.write(${JSON.stringify('  :\n\n  "chunk-access-private-value"\n}\nSafe final http://localhost:3000')}), 20);`,
             "process.exitCode=2;"
           ].join("")
         ]
@@ -198,17 +278,85 @@ test("structured execution keeps compact diagnostics and redacted evidence", asy
     );
     assert.doesNotMatch(
       stdoutEvidence,
-      /super-secret-value|bearer-secret-value|json-secret-value/
+      /super-secret-value|bearer-secret-value|json-secret-value|encoded-account-private-value|encoded-access-private-value|encoded-nested-private-value|url-tab-private-value|pretty-account-private-value|split-access-private-value|chunk-access-private-value|json-tail-private-value|plain-tail-private-value|line-private-value|argument-line-private-value|key-separator-private-value|key-value-separator-private-value|url-line-private-value|scheme-line-private-value|auth-line-private-value|scheme-on-header-private-value|nested-container-private-value|nested-array-private-value|pending-container-private-value|quoted-continuation-private-value|quoted-last-private-value|quote-private|whitespace-continuation-private|later-field-private|closing-line-private|later-dangling-private|scheme-quoted-private|standalone-scheme-private|serialized-scheme-private|overflow-quoted-private|scheme-tab-private|serialized-tab-private|field-tab-private|argument-tab-private|header-dangling-private/
     );
     assert.match(stdoutEvidence, /token=\[REDACTED\]/);
+    assert.doesNotMatch(stdoutEvidence, /header-key-private|serialized-stream-private/u);
+    assert.doesNotMatch(stdoutEvidence, /quote-record-private|quote-prefix-private/u);
+    assert.doesNotMatch(stdoutEvidence, /diff-separator-private/u);
+    assert.doesNotMatch(stdoutEvidence, /single-key-private|single-diff-private|single-value-private/u);
+    assert.doesNotMatch(stdoutEvidence, /url-space-private-value/u);
+    assert.doesNotMatch(stdoutEvidence, /url-segment-private-value/u);
+    assert.doesNotMatch(stdoutEvidence, /url-boundary-private-value/u);
+    assert.doesNotMatch(stdoutEvidence, /stream-url-private-value/u);
+    assert.doesNotMatch(stdoutEvidence, /url-delimiter-private|stream-multi-at-private/u);
+    assert.doesNotMatch(stdoutEvidence, /shell-escaped-private|shell-continuation-private|shell-scheme-private/u);
+    assert.match(stdoutEvidence, /Readable after single-quoted key discussion\./u);
+    assert.doesNotMatch(stdoutEvidence, /stream-limit-private/u);
+    assert.doesNotMatch(stdoutEvidence, /uri-key-private|uri-quote-prefix-private/u);
+    assert.doesNotMatch(stdoutEvidence, /uri-shell-segment-private|uri-single-segment-private|uri-quoted-tail-private|uri-last-at-private/u);
+    assert.match(stdoutEvidence, /Readable after URL line limit\./u);
     assert.match(stdoutEvidence, /Authorization: \[REDACTED\]/);
     assert.match(stdoutEvidence, /"token":\[REDACTED\]/);
+    assert.match(stdoutEvidence, /"AccountKey":\[REDACTED\]/);
+    assert.match(stdoutEvidence, /Readable diagnostic after a key discussion/u);
+    assert.match(stdoutEvidence, /Safe local http:\/\/localhost:3000\nReadable after local address\./u);
+    assert.match(stdoutEvidence, /Safe final http:\/\/localhost:3000$/u);
+    assert.match(stdoutEvidence, /Readable after quote overflow\./u);
+    assert.match(stdoutEvidence, /Readable after non-secret header field\./u);
+    assert.match(stdoutEvidence, /const contacts = \["https:\/\/example\.invalid","support@example\.invalid"\];/u);
+    assert.match(stdoutEvidence, /const contacts = \["https:\/\/example\.invalid","mailto:support@example\.invalid"\];/u);
+    assert.ok(stdoutEvidence.includes(JSON.stringify('const contacts = ["https://example.invalid","support@example.invalid"];')));
+    assert.match(stdoutEvidence, /<a href='https:\/\/example\.invalid'>support@example\.invalid<\/a>/u);
+    assert.match(stdoutEvidence, /"AccessKey":\[REDACTED\]/);
   } finally {
     rmSync(repository, { recursive: true, force: true });
   }
 });
 
+test("a complete root URL preserves following diagnostics and structured test counts", async () => {
+  const repository = createRepository();
+  const output = capture();
+  try {
+    const status = await executeStructuredCommand({
+      repository, cwd: repository, stage: "validation", reuse: false,
+      timeoutSeconds: 5, command: process.execPath,
+      commandArgs: ["-e", "console.log('http://localhost:3000');console.log('error TSROOT: expected fixture failure');console.log('Tests: 1 failed, 2 passed, 3 total');process.exitCode=1;"]
+    }, { stdout: output.stream, stderr: output.stream });
+    assert.equal(status, 1);
+    assert.match(output.text(), /error TSROOT/u);
+    assert.match(output.text(), /Tests: 2 passed, 1 failed, 0 cancelled, 0 skipped, 3 total/u);
+    const evidenceDirectory = output.text().match(/^Evidence: (.+)$/mu)[1];
+    const evidence = readFileSync(join(evidenceDirectory, "stdout.log"), "utf8");
+    assert.match(evidence, /http:\/\/localhost:3000\nerror TSROOT/u);
+    assert.match(evidence, /Tests: 1 failed, 2 passed, 3 total/u);
+  } finally { rmSync(repository, { recursive: true, force: true }); }
+});
+
 test("oversized lines remain bounded and never expose partial credentials", async () => {
+  const lines = [];
+  const redactor = createCommandOutputRedactor(line => lines.push(line));
+  redactor.write(`https://reviewer:space ${"x".repeat(70000)}`);
+  redactor.write("spaced-overflow-private@example.invalid/path");
+  redactor.finish();
+  assert.doesNotMatch(lines.join("\n"), /spaced-overflow-private/u);
+  for (const [prefix, ending, continuation] of [
+    ["https://reviewer:", "@", ""],
+    [String.raw`https:/\reviewer:`, "@", ""],
+    [String.raw`https:\\reviewer:`, "@", ""],
+    ["", " https:", "//reviewer:"],
+    ["", " https:/", String.raw`\reviewer:`],
+    ["", " h", "ttps://reviewer:"]
+  ]) {
+    const displayed = [];
+    const bounded = createCommandOutputRedactor(line => {
+      displayed.push(line);
+      assert.doesNotMatch(displayed.join("\n"), /multi-at-overflow-private/u);
+    });
+    bounded.write(`${prefix}${"x".repeat(70000)}${ending}`);
+    bounded.write(`${continuation}multi-at-overflow-private@example.invalid/path`);
+    bounded.finish();
+  }
   const repository = createRepository();
   const output = capture();
   try {
@@ -219,15 +367,18 @@ test("oversized lines remain bounded and never expose partial credentials", asyn
       reuse: false,
       timeoutSeconds: 5,
       command: process.execPath,
-      commandArgs: ["-e", "process.stdout.write('token='+ 'x'.repeat(300000));console.log('\\n# tests 1\\n# pass 1')"]
+      commandArgs: ["-e", "(async()=>{console.log('\"AccountKey\":');process.stdout.write('token='+ 'x'.repeat(300000));console.log();process.stdout.write('https://reviewer:'+'x'.repeat(300000));console.log('\\nfirst-line-url-private@example.invalid');process.stdout.write('password=\"'+'x'.repeat(300000));console.log('\\nopening-quoted-private\"');process.stdout.write('token:{\"padding\":\"'+'x'.repeat(300000));console.log('\"\\n\"opaque\":\"opening-object-private\"\\n}');process.stdout.write('z'.repeat(70000)+'\"Account\\\\u004b');await new Promise(r=>setTimeout(r,20));console.log('ey\":\"start\\nsplit-key-private\"');process.stdout.write('z'.repeat(70000)+'tok');await new Promise(r=>setTimeout(r,20));console.log('en=\"start\\nplain-split-key-private\"\\nhttps://reviewer:');for(let i=0;i<20;i++)console.log('url-overflow-private'+'x'.repeat(7000));console.log('@example.invalid\\n# tests 1\\n# pass 1');console.log('token:'+ '['.repeat(17));console.log('budget-container-private');console.log(']'.repeat(17))})()"]
     }, { stdout: output.stream, stderr: output.stream });
     assert.equal(status, 0);
-    assert.match(output.text(), /Oversized output lines omitted: 1/);
+    assert.match(output.text(), /Oversized output lines omitted: 6/);
     assert.ok(Buffer.byteLength(output.text()) < 2000);
     const evidenceDirectory = output.text().match(/^Evidence: (.+)$/mu)[1];
     const evidence = readFileSync(join(evidenceDirectory, "stdout.log"), "utf8");
-    assert.doesNotMatch(evidence, /token=|xxxxxxxx/);
-    assert.ok(Buffer.byteLength(evidence) < 1000);
+    assert.doesNotMatch(evidence, /token=|xxxxxxxx|url-overflow-private|budget-container-private|first-line-url-private|opening-quoted-private|opening-object-private|split-key-private/);
+    assert.match(evidence, /# tests 1\n# pass 1/u);
+    assert.match(evidence, /Unreviewable credential URL omitted/u);
+    assert.match(evidence, /Unreviewable credential value omitted/u);
+    assert.ok(Buffer.byteLength(evidence) < 1800);
   } finally {
     rmSync(repository, { recursive: true, force: true });
   }

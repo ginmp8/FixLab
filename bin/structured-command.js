@@ -1,4 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
+import { credentialUrlSpans, hasCredentialUrl, hasUnsafeSerializedText, validJsonStringTokens } from "../dashboard/runtime-requests.js";
 import { spawnWindowsExecutor, quoteWindowsArgument } from "../dashboard/windows-executor.js";
 import { createHash, randomUUID } from "node:crypto";
 import {
@@ -23,23 +24,387 @@ const EVIDENCE_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_TIMEOUT_SECONDS = 2_147_483;
 const HEADER_SECRET_PATTERN =
   /(\b(?:authorization|proxy-authorization|cookie|set-cookie)\s*:\s*).+$/gimu;
-const SECRET_PATTERN =
-  /((?:"|')?(?:password|passwd|secret|token|authorization|bearer|cookie|client[-_]?secret|api[-_]?key)(?:"|')?\s*(?:=|:)\s*)(?:(?:bearer|basic)\s+)?(?:"[^"]*"|'[^']*'|[^\s,;]+)/giu;
+const SECRET_PREFIX_PATTERN =
+  /((?:"|')?(?:password|passwd|secret|token|authorization|bearer|cookie|client[-_]?secret|api[-_]?key|account[-_ \t]?key|access[-_ \t]?key)(?:"|')?\s*(?:=|:)\s*)/giu;
+const SECRET_PATTERN = new RegExp(SECRET_PREFIX_PATTERN.source +
+  String.raw`(?:(?:bearer|basic)\s+)?(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;]+)`, "giu");
 const SECRET_ARGUMENT_PATTERN =
-  /(--(?:password|passwd|secret|token|authorization|bearer|cookie|client-secret|api-key)\s+)(?:"[^"]*"|'[^']*'|[^\s]+)/giu;
-const AUTH_SCHEME_PATTERN = /(\b(?:bearer|basic)\s+)[^\s"',;]+/giu;
-const CREDENTIAL_URL_PATTERN = /(https?:\/\/[^:\s/]+:)[^@\s]+@/giu;
+  /(--(?:password|passwd|secret|token|authorization|bearer|cookie|client-secret|api-key|account[-_]?key|access[-_]?key)\s+)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s]+)/giu;
+const AUTH_SCHEME_PATTERN = /(\b(?:bearer|basic)\s+)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s"',;]+)/giu;
+const AUTH_SCHEME_PREFIX_PATTERN = /(\b(?:bearer|basic)\s+)/giu;
 
-function sanitize(value) {
-  return String(value)
+function credentialJsonKey(token) {
+  try {
+    const key = JSON.stringify(JSON.parse(token));
+    return `${key}:0`.match(SECRET_PATTERN) ? key : null;
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) { throw error; }
+    return null;
+  }
+}
+
+function sanitizeText(text, depth = 0) {
+  if (depth >= 16) { return "[REDACTED]"; }
+  text = canonicalCredentialKeys(text);
+  if (text === null) { return "[Unreviewable encoded credential keys omitted]"; }
+  text = text.replace(/"(?:\\.|[^"\\])*"/gu, (token, offset) => {
+    let decoded;
+    try {
+      decoded = JSON.parse(token);
+    } catch (error) {
+      if (!(error instanceof SyntaxError)) { throw error; }
+      return token;
+    }
+    if (/^\s*:/u.test(text.slice(offset + token.length))) {
+      return credentialJsonKey(token) ?? token;
+    }
+    const cleaned = sanitizeText(decoded, depth + 1);
+    return cleaned === decoded ? token : JSON.stringify(cleaned);
+  });
+  const sanitized = redactSplitCredentialUrls(text)
     .replace(HEADER_SECRET_PATTERN, "$1[REDACTED]")
     .replace(SECRET_PATTERN, "$1[REDACTED]")
     .replace(SECRET_ARGUMENT_PATTERN, "$1[REDACTED]")
-    .replace(AUTH_SCHEME_PATTERN, "$1[REDACTED]")
-    .replace(CREDENTIAL_URL_PATTERN, "$1[REDACTED]@");
+    .replace(AUTH_SCHEME_PATTERN, "$1[REDACTED]");
+  // URL boundaries require original quote framing, not canonical credential-key text.
+  return hasUnsafeSerializedText(sanitized, () => false, 0, hasCredentialUrl) ? "[REDACTED]" : sanitized;
+}
+
+function sanitize(value) {
+  return sanitizeText(String(value));
 }
 
 export { sanitize as sanitizeCommandOutput };
+
+function continueCredentialStructure(value, state = null, onComplete = () => {}, newline = true) {
+  if (!state) {
+    value = value.trimStart().replace(/^(?:bearer|basic)\s+(?=[{["'])/iu, "");
+    if (!/^[{["']/u.test(value)) { return null; }
+  }
+  state ??= { closers: [], quote: "", escaped: false, omitted: false };
+  if (state.omitted) { return state; }
+  const text = newline ? `${value}\n` : value;
+  for (let index = 0; index < text.length; index++) {
+    const character = text[index];
+    if (state.quote) {
+      if (state.escaped) { state.escaped = false; }
+      else if (character === "\\") { state.escaped = true; }
+      else if (character === state.quote) { state.quote = ""; }
+    } else if (character === '"' || character === "'") { state.quote = character; }
+    else if (character === "{" || character === "[") {
+      if (state.closers.length >= 16) { state.omitted = true; return state; }
+      state.closers.push(character === "{" ? "}" : "]");
+    } else if (character === "}" || character === "]") {
+      if (state.closers.pop() !== character) { state.omitted = true; return state; }
+    }
+    if (!state.quote && !state.closers.length) {
+      onComplete(value.slice(index + 1));
+      return null;
+    }
+  }
+  return state;
+}
+
+function canonicalCredentialKeys(line) {
+  const parts = [];
+  let copiedThrough = 0;
+  for (const candidate of validJsonStringTokens(line)) {
+    if (candidate.limit) { return null; }
+    if (candidate.index < copiedThrough || !/^\s*:/u.test(line.slice(candidate.end))) { continue; }
+    const key = credentialJsonKey(candidate.text);
+    if (!key) { continue; }
+    parts.push(line.slice(copiedThrough, candidate.index), key);
+    copiedThrough = candidate.end;
+  }
+  parts.push(line.slice(copiedThrough));
+  return parts.join("");
+}
+
+function startingCredentialStructure(line, newline = true) {
+  const canonical = canonicalCredentialKeys(line);
+  if (canonical === null) {
+    return { state: { closers: [], quote: "", escaped: false, omitted: true } };
+  }
+  let completedStructure = false;
+  for (const pattern of [SECRET_PATTERN, SECRET_ARGUMENT_PATTERN, AUTH_SCHEME_PREFIX_PATTERN]) {
+    for (const match of canonical.matchAll(pattern)) {
+      const value = canonical.slice(match.index + match[1].length).trimStart();
+      if (pattern === AUTH_SCHEME_PREFIX_PATTERN && /^\\+["']/u.test(value)) {
+        const enclosing = unclosedOmittedStructure(canonical.slice(0, match.index), false);
+        if (enclosing?.quote) {
+          const state = continueCredentialStructure(canonical.slice(match.index), enclosing, undefined, newline);
+          if (state) { return { state }; }
+        }
+      }
+      const state = continueCredentialStructure(value, null, undefined, newline);
+      if (state) { return { state }; }
+      completedStructure ||= /^[{[]/u.test(value);
+    }
+  }
+  return completedStructure ? { state: null } : null;
+}
+
+function unclosedOmittedStructure(line, newline) {
+  let remaining = line;
+  while (remaining) {
+    const start = remaining.search(/[{["']/u);
+    if (start < 0) { return null; }
+    const value = remaining.slice(start);
+    let tail = "";
+    const state = continueCredentialStructure(value, null, rest => { tail = rest; }, newline);
+    if (state) {
+      state.unreviewable = true;
+      state.possibleKey = /^["']/u.test(value);
+      return state;
+    }
+    remaining = tail;
+  }
+  return null;
+}
+
+function createUrlContinuationTracker() {
+  let suffix = "";
+  let phase = "";
+  return {
+    write(text) {
+      for (const character of text) {
+        if (/[\\\t\r\n]/u.test(character)) { continue; }
+        suffix = `${suffix}${character}`.slice(-8);
+        if (/https?:$/iu.test(suffix)) { phase = "slashes"; suffix = ""; continue; }
+        if (phase === "slashes" && /[\\/]/u.test(character)) { continue; }
+        if (phase) {
+          if (!/[/?#]/u.test(character)) { phase = "authority"; continue; }
+          phase = "";
+        }
+      }
+    },
+    get inAuthority() { return phase === "authority"; },
+    get pending() { return Boolean(phase) || /(?:^|[^a-z0-9])(?:https?|h|ht|htt)$/iu.test(suffix); },
+  };
+}
+
+function redactSplitCredentialUrls(text) {
+  const spans = credentialUrlSpans(text);
+  if (spans === null) { return "[Unreviewable credential URL omitted]"; }
+  for (const { start, end } of spans.reverse()) {
+    const breaks = text.slice(start, end).match(/\n/gu)?.join("") ?? "";
+    text = `${text.slice(0, start)}[REDACTED]${breaks}${text.slice(end)}`;
+  }
+  return text;
+}
+
+export function createCommandOutputRedactor(onLine) {
+  if (typeof onLine !== "function") { throw new TypeError("Command output redaction requires a line callback."); }
+  let omittingFragment = false;
+  let observedOmittedLine = false;
+  let omittedPrefix = "";
+  let omittedTail = null;
+  const publish = (line, newline) => { if (!omittingFragment) { onLine(line, newline); } };
+  let pendingCredentialValue = false;
+  let pendingCredentialKey = false;
+  let credentialStructure = null;
+  let privateKey = false;
+  let urlLines = [];
+  let urlCharacters = 0;
+  let discardedUrl = false;
+  const urlTracker = createUrlContinuationTracker();
+  const normalized = value => value.replace(/\\\r?\n/gu, "").replace(/[\t\r\n]/gu, "");
+
+  const retainFollowing = (line, newline = true) => {
+    const sanitized = sanitize(line);
+    if (!line.trim()) { return { sanitized, structure: null }; }
+    pendingCredentialKey = false;
+    pendingCredentialValue = /\b(?:bearer|basic)\s*$/iu.test(line);
+    const canonical = canonicalCredentialKeys(line) ?? line;
+    for (const match of canonical.matchAll(SECRET_PREFIX_PATTERN)) {
+      if (match.index + match[0].length === canonical.length) { pendingCredentialValue = true; }
+    }
+    const argument = canonical.match(/--[a-z_-]+\s*$/iu)?.[0];
+    if (argument && sanitize(`${argument} 0`) !== `${argument} 0`) { pendingCredentialValue = true; }
+    if (/(?:[=:]|--[a-z_-]+|\b(?:bearer|basic))\s*$/iu.test(sanitized)) {
+      const continuation = `${sanitized} 0`;
+      if (sanitize(continuation) !== continuation) { pendingCredentialValue = true; }
+    }
+    if (!pendingCredentialValue) {
+      const token = canonical.match(/(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')\s*$/u)?.[0].trim()
+        ?? canonical.slice(-128).match(/[a-z_$][a-z0-9_$ \t-]*$/iu)?.[0].trim() ?? sanitized.trim();
+      const key = token.startsWith('"') ? credentialJsonKey(token)
+        : token.startsWith("'") ? credentialJsonKey(JSON.stringify(token.slice(1, -1)))
+        : /^[a-z_$][a-z0-9_$ \t-]*$/iu.test(token) ? credentialJsonKey(JSON.stringify(token)) : null;
+      if (key) { pendingCredentialKey = true; }
+    }
+    let structure = startingCredentialStructure(line, newline);
+    if (omittingFragment && !structure?.state) {
+      const state = unclosedOmittedStructure(line, newline);
+      if (state) { structure = { state }; }
+    }
+    credentialStructure = structure?.state ?? null;
+    if (credentialStructure) { pendingCredentialKey = false; pendingCredentialValue = false; }
+    if (/-----BEGIN [A-Z ]*PRIVATE KEY-----/u.test(line)) {
+      privateKey = !/-----END [A-Z ]*PRIVATE KEY-----/u.test(line);
+    }
+    return { sanitized, structure };
+  };
+
+  const emit = (line, newline = true, displayed = line, omitted = false) => {
+    if (!omittingFragment || !observedOmittedLine) { line = line.replace(/^[+-](?![+-])/u, ""); }
+    const redact = (unreviewable = false) => publish(omitted ? displayed
+      : unreviewable || credentialStructure?.omitted || credentialStructure?.unreviewable
+        ? "[Unreviewable credential value omitted]" : "[REDACTED]", newline);
+    if (credentialStructure) {
+      const unreviewable = credentialStructure.unreviewable;
+      const possibleKey = credentialStructure.possibleKey;
+      let remaining = "";
+      credentialStructure = continueCredentialStructure(line, credentialStructure, tail => {
+        remaining = tail;
+        if (omittingFragment) { omittedTail = tail.slice(-128); }
+      }, newline);
+      if (!credentialStructure) {
+        if (possibleKey && /^\s*:/u.test(remaining)) {
+          const value = remaining.trimStart().slice(1);
+          pendingCredentialKey = false;
+          pendingCredentialValue = !value.trim() || /^(?:bearer|basic)\s*$/iu.test(value.trim());
+          let tail = value;
+          credentialStructure = continueCredentialStructure(value, null, rest => {
+            tail = rest;
+            if (omittingFragment) { omittedTail = rest.slice(-128); }
+          }, newline);
+          if (!credentialStructure && value.trim()) { retainFollowing(tail, newline); }
+        } else {
+          if (possibleKey) { pendingCredentialKey = true; }
+          retainFollowing(remaining, newline);
+        }
+      }
+      if (/-----END [A-Z ]*PRIVATE KEY-----/u.test(line)) { privateKey = false; }
+      redact(unreviewable);
+      return;
+    }
+    if (/-----BEGIN [A-Z ]*PRIVATE KEY-----/u.test(line)) {
+      privateKey = true;
+      pendingCredentialKey = false;
+      pendingCredentialValue = false;
+      credentialStructure = startingCredentialStructure(line, newline)?.state ?? null;
+    }
+    if (privateKey) {
+      redact();
+      if (/-----END [A-Z ]*PRIVATE KEY-----/u.test(line)) { privateKey = false; }
+      return;
+    }
+    if (pendingCredentialValue && line.trim()) {
+      pendingCredentialValue = /^(?:bearer|basic)$/iu.test(line.trim());
+      let remaining = line;
+      credentialStructure = continueCredentialStructure(line, null, tail => {
+        remaining = tail;
+        if (omittingFragment) { omittedTail = tail.slice(-128); }
+      }, newline);
+      if (!credentialStructure) { retainFollowing(remaining, newline); }
+      redact();
+      return;
+    }
+    if (pendingCredentialKey && line.trim()) {
+      pendingCredentialKey = false;
+      const next = line.trimStart();
+      if (/^[=:]/u.test(next)) {
+        if (/^[=:]\s*$/u.test(next)) {
+          pendingCredentialValue = true;
+          publish(omitted ? displayed : sanitize(displayed), newline);
+        } else {
+          pendingCredentialValue = /^[=:]\s*(?:bearer|basic)\s*$/iu.test(next);
+          let remaining = next.slice(1);
+          credentialStructure = continueCredentialStructure(remaining, null, tail => {
+            remaining = tail;
+            if (omittingFragment) { omittedTail = tail.slice(-128); }
+          }, newline);
+          if (!credentialStructure) { retainFollowing(remaining, newline); }
+          redact();
+        }
+        return;
+      }
+    }
+    const { sanitized, structure } = retainFollowing(line, newline);
+    if (structure) { redact(); }
+    else { publish(omitted ? displayed : displayed === line ? sanitized : sanitize(displayed), newline); }
+  };
+
+  const observeOmittedFragment = (text, newline = false) => {
+    urlTracker.write(text);
+    if (urlLines.length) { discardedUrl = true; flush(true); }
+    const input = credentialStructure || pendingCredentialKey || pendingCredentialValue
+      ? text : `${omittedPrefix}${text}`;
+    omittedTail = null;
+    omittingFragment = true;
+    try {
+      emit(input, newline);
+      omittedPrefix = !credentialStructure && !pendingCredentialKey && !pendingCredentialValue
+        ? omittedTail ?? input.slice(-128) : "";
+      observedOmittedLine = true;
+    } finally { omittingFragment = false; omittedTail = null; }
+  };
+
+  const flush = omitted => {
+    const lines = urlLines;
+    urlLines = [];
+    urlCharacters = 0;
+    if (omitted) {
+      for (const entry of lines) {
+        emit(entry.line, entry.newline, "[Unreviewable credential URL omitted]", true);
+      }
+    } else {
+      const sanitized = redactSplitCredentialUrls(lines.map(entry => entry.line).join("\n")).split("\n");
+      for (const [index, line] of sanitized.entries()) { emit(lines[index].line, lines[index].newline, line); }
+    }
+  };
+  return {
+    observeOmittedFragment,
+    write(line, omitted = false, newline = true) {
+      if (omitted || line.length > MAX_LINE_CHARACTERS) {
+        if (!observedOmittedLine) { observeOmittedFragment(line, newline); }
+        discardedUrl ||= urlLines.length > 0 || urlTracker.pending;
+        observedOmittedLine = false;
+        omittedPrefix = "";
+        flush(true);
+        publish("[Oversized output line omitted by the capture limit]", newline);
+        return;
+      }
+      const resumedAuthority = urlTracker.inAuthority;
+      urlTracker.write(line);
+      if (discardedUrl) {
+        discardedUrl = urlTracker.pending;
+        if (!resumedAuthority || !/^[/?#]/u.test(line.trimStart())) {
+          emit(line, newline, "[Unreviewable credential URL omitted]", true);
+          return;
+        }
+      }
+      if (urlLines.length || urlTracker.pending) {
+        if (urlLines.length >= 16 || urlCharacters + line.length > MAX_LINE_CHARACTERS) {
+          flush(true);
+          emit(line, newline, "[Unreviewable credential URL omitted]", true);
+          discardedUrl = urlTracker.pending;
+          return;
+        }
+        urlLines.push({ line, newline });
+        urlCharacters += line.length;
+        if (!urlTracker.pending) { flush(false); }
+      } else { emit(line, newline); }
+    },
+    finish() {
+      const candidate = normalized(urlLines.map(entry => entry.line).join("\n"));
+      const url = candidate.match(/https?:[\\/]*[^/?#]*$/iu)?.[0];
+      let omitted = false;
+      if (url) {
+        try { new URL(url); } catch (error) {
+          if (!(error instanceof TypeError)) { throw error; }
+          const firstUrl = normalized(urlLines[0].line).match(/https?:[\\/]*[^/?#]*$/iu)?.[0];
+          try { new URL(firstUrl ?? ""); } catch (firstError) {
+            if (!(firstError instanceof TypeError)) { throw firstError; }
+            omitted = true;
+          }
+        }
+      }
+      if (urlLines.length) { flush(omitted); }
+    }
+  };
+}
 
 function sha256(value) {
   return createHash("sha256").update(value).digest("hex");
@@ -576,6 +941,10 @@ function createCollector(path) {
     }
   };
 
+  const redactor = createCommandOutputRedactor((line, newline) => {
+    appendSanitized(`${line}${newline ? "\n" : ""}`);
+    inspectLine(line);
+  });
   const write = (chunk) => {
     const text = chunk.toString();
     totalBytes += Buffer.byteLength(text);
@@ -583,17 +952,15 @@ function createCollector(path) {
     remainder = lines.pop() ?? "";
     for (const line of lines) {
       const omitted = oversizedLine || line.length > MAX_LINE_CHARACTERS;
-      const sanitizedLine = omitted
-        ? "[Oversized output line omitted by the capture limit]"
-        : sanitize(line);
       if (omitted) {
         oversizedLines += 1;
+        if (oversizedLine) { redactor.observeOmittedFragment(line, true); }
       }
       oversizedLine = false;
-      appendSanitized(`${sanitizedLine}\n`);
-      inspectLine(sanitizedLine);
+      redactor.write(line, omitted, true);
     }
     if (oversizedLine || remainder.length > MAX_LINE_CHARACTERS) {
+      redactor.observeOmittedFragment(remainder);
       oversizedLine = true;
       remainder = "";
     }
@@ -601,16 +968,16 @@ function createCollector(path) {
 
   const finish = () => {
     if (remainder || oversizedLine) {
-      const sanitizedLine = oversizedLine
-        ? "[Oversized output line omitted by the capture limit]"
-        : sanitize(remainder);
       if (oversizedLine) {
         oversizedLines += 1;
       }
-      appendSanitized(sanitizedLine);
-      inspectLine(sanitizedLine);
+      if (oversizedLine) {
+        redactor.observeOmittedFragment(remainder);
+      }
+      redactor.write(remainder, oversizedLine, false);
       remainder = "";
     }
+    redactor.finish();
     return {
       path,
       totalBytes,

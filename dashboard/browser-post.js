@@ -17,6 +17,10 @@ export function clearBrowserPostEnvironment() {
   }
 }
 
+export function browserPostEnvironment(values = {}) {
+  return Object.fromEntries(channelNames.map(name => [name, values[name]]));
+}
+
 async function boundedBody(stream, limit) {
   const chunks = [];
   let size = 0;
@@ -31,7 +35,7 @@ async function boundedBody(stream, limit) {
 }
 
 export async function startBrowserPostBridge({
-  send, revoke, jobId, environment, serializeRequests = false, request = fetch,
+  send, revoke, jobId, environment, serializeRequests = false, request = fetch, publishEnvironment = true,
   methods = environment === "ppe" && serializeRequests
     ? ["GET", "POST", "PUT", "PATCH", "DELETE"] : ["POST"]
 }) {
@@ -132,20 +136,24 @@ export async function startBrowserPostBridge({
   });
   const url = `http://127.0.0.1:${server.address().port}/post`;
   const values = [url, key, jobId, environment, import.meta.url, approvedMethods.join(",")];
-  const previous = channelNames.map((name) => process.env[name]);
-  for (const [index, name] of channelNames.entries()) {
-    process.env[name] = values[index];
+  const childEnvironment = Object.freeze(Object.fromEntries(channelNames.map((name, index) => [name, values[index]])));
+  const previous = publishEnvironment ? channelNames.map((name) => process.env[name]) : null;
+  if (publishEnvironment) {
+    for (const name of channelNames) { process.env[name] = childEnvironment[name]; }
   }
   return {
+    environment: childEnvironment,
     async close() {
       active = false;
       revoke();
       shutdown.abort();
-      for (const [index, name] of channelNames.entries()) {
-        if (previous[index] === undefined) {
-          delete process.env[name];
-        } else {
-          process.env[name] = previous[index];
+      if (previous) {
+        for (const [index, name] of channelNames.entries()) {
+          if (previous[index] === undefined) {
+            delete process.env[name];
+          } else {
+            process.env[name] = previous[index];
+          }
         }
       }
       const closed = new Promise((resolve, reject) => {

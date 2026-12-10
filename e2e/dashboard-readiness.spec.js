@@ -866,6 +866,7 @@ test("dashboard submits per-run interception without optional folder preflight",
   await page.locator("#start-button").click();
   await expect.poll(() => submitted?.testMutationMode).toBe("intercepted");
   expect(submitted.mode).toBe("playwright-only");
+  expect(submitted.browserTarget).toBe("local");
   expect(submitted.permissionPreflight).toBeUndefined();
   await page.locator("#job-test-mutation-mode").selectOption("none");
   await expect(page.locator("#job-test-mutation-mode")).toHaveValue("none");
@@ -2125,20 +2126,106 @@ test("session controls reconnect, confirm another owner and resume its stopped j
   }
 });
 
+test("first-time hosted sign-in works before any job without starting local React", async ({ page }) => {
+  const directory = mkdtempSync(join(tmpdir(), "fixlab-hosted-auth-ui-"));
+  let server;
+  try {
+    const profile = JSON.parse(readFileSync(join(repository, ".github", "fixlab", "repository-profile.json"), "utf8"));
+    profile.browserAutomation.authentication = {
+      required: true, command: "node authenticate.cjs", proofCommand: "node proof.cjs",
+      statusPaths: [".auth/local/state.json"]
+    };
+    profile.browserAutomation.targets = {
+      "hosted-dev": { environment: "dev", url: "https://portal.dev.example.test/",
+        statusPaths: [".auth/hosted/state.json"] }
+    };
+    Object.assign(profile.browserAutomation.testSynthesis, {
+      defaultDataSource: "non-production-read-only", mutationMode: "none"
+    });
+    mkdirSync(join(directory, ".github", "fixlab"), { recursive: true });
+    writeFileSync(join(directory, ".github", "fixlab", "repository-profile.json"), JSON.stringify(profile));
+    writeFileSync(join(directory, "authenticate.cjs"),
+      'if (process.env.FIXLAB_BROWSER_TARGET !== "hosted-dev" || process.env.FIXLAB_TARGET_ENVIRONMENT !== "dev") process.exit(9); const fs = require("node:fs"); fs.mkdirSync(".auth/hosted", { recursive: true }); fs.writeFileSync(".auth/hosted/state.json", "{}");');
+    writeFileSync(join(directory, "proof.cjs"),
+      'if (!require("node:fs").existsSync(".auth/hosted/state.json")) process.exit(9);');
+    let executions = 0;
+    server = createDashboardServer({ repository: directory, packageRoot, browserOpener() {},
+      browserOwnership: () => null,
+      executor() {
+        executions += 1;
+        let finish;
+        const completion = new Promise(resolve => { finish = resolve; });
+        return { completion, terminate() { finish({ code: null, signal: "SIGTERM" }); } };
+      } });
+    const url = (await server.listen({ port: await availablePort() })).url;
+    let frontendStarts = 0;
+    await page.route("**/api/frontend/start", async route => {
+      frontendStarts += 1;
+      await route.fulfill({ status: 409, contentType: "application/json", body: '{"error":"Hosted sign-in must not start React"}' });
+    });
+    await page.goto(url);
+    await page.locator('.workspace-navigation [data-open="connections-group"]').click();
+    await expect(page.getByLabel("Authentication target")).toBeVisible({ timeout: 3000 });
+    await page.getByLabel("Authentication target").selectOption("hosted-dev");
+    await page.getByRole("button", { name: "Connect Playwright", exact: true }).click();
+    await expect(page.locator("#playwright-status")).toHaveText("Connected", { timeout: 15000 });
+    expect(frontendStarts).toBe(0);
+    expect((await (await page.request.get(`${url}/api/status`)).json()).job).toBeNull();
+    await page.locator('.workspace-navigation [data-open="details-group"]').click();
+    if (await page.locator("#run-options").getAttribute("open") === null) {
+      await page.locator("#run-options > summary").click();
+    }
+    await page.locator('input[name="mode"][value="playwright-only"]').check();
+    await page.locator("#request").fill("Validate the selected hosted DEV fixture.");
+    await expect(page.locator("#start-button")).toBeEnabled();
+    await page.locator("#start-button").click();
+    await expect.poll(() => executions).toBe(1);
+    const state = await (await page.request.get(`${url}/api/status`)).json();
+    expect(state.job.browserTarget).toBe("hosted-dev");
+    expect(state.job.targetEnvironment).toBe("dev");
+    await expect(page.getByLabel("Authentication target")).toBeDisabled();
+  } finally {
+    await server?.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test("configured clones show sign-in guidance instead of asking to add a repository", async ({ page }) => {
   const directory = mkdtempSync(join(tmpdir(), "fixlab-sign-in-ui-"));
   let server;
   try {
     const profile = JSON.parse(readFileSync(join(repository, ".github", "fixlab", "repository-profile.json"), "utf8"));
+    profile.workflow = { mode: "efficient", publication: "draft" };
+    profile.browserAutomation.validationPhases = {
+      syntheticScript: "test:synthetic", businessWriteScript: "test:business"
+    };
+    profile.browserAutomation.dataSafety.devWrite = {
+      allowAll: true, origins: ["https://api.dev.example.test"],
+      scope: "api://fixture/write", sessionHelper: "session.mjs"
+    };
     profile.browserAutomation.authentication = {
       required: true, command: "node authenticate.js", statusPaths: [".auth/state.json"]
     };
     mkdirSync(join(directory, ".github", "fixlab"), { recursive: true });
+    writeFileSync(join(directory, "session.mjs"), "throw new Error('No authentication in this fixture');");
     writeFileSync(join(directory, ".github", "fixlab", "repository-profile.json"), JSON.stringify(profile));
     server = createDashboardServer({ repository: directory, packageRoot });
     const url = (await server.listen({ port: await availablePort() })).url;
     await openWorkflowControls(page, url);
+    await expect(page.locator("#start-button")).toBeEnabled();
+    await expect(page.locator("#target-environment option")).toHaveText([
+      "Profile default", "LOCAL", "DEV", "SIT"
+    ]);
+    await expect(page.locator("#live-validation-plan")).toContainText(
+      "npm run test:synthetic (in .) → npm run test:business (in .)");
+    await page.locator("#target-environment").selectOption("dev");
+    await expect(page.locator("#dev-api-policy")).toContainText("DEV API access is configured");
+    await expect(page.locator("#dev-api-policy")).toContainText("normal application sign-in is still required");
+    await expect(page.locator('[name="deferValidation"]')).not.toBeChecked();
+    await page.locator('input[name="mode"][value="validate-only"]').check();
+    await expect(page.locator("#start-button")).toBeDisabled();
     await page.locator('input[name="mode"][value="playwright-only"]').check();
+    await expect(page.locator("#start-button")).toBeDisabled();
     await expect(page.locator("#readiness")).toHaveText("Sign-in required for live validation");
     await expect(page.locator("#welcome-add-repository")).toBeHidden();
     await expect(page.locator("#welcome-guidance")).toContainText("Connect Playwright");
@@ -2146,7 +2233,30 @@ test("configured clones show sign-in guidance instead of asking to add a reposit
     const status = await (await page.request.get(`${url}/api/status`)).json();
     expect(status.readiness.configurationReady).toBe(true);
     expect(status.readiness.profileReady).toBe(false);
+    expect(status.readiness.draftCodeReady).toBe(true);
     expect(status.job).toBeNull();
+    await page.locator('input[name="mode"][value="fix-and-validate"]').check();
+    for (const name of ["manualLocalhostTest", "runAllUiScenarios"]) {
+      const input = page.locator(`[name="${name}"]`);
+      await input.check();
+      await expect(page.locator("#start-button")).toBeDisabled();
+      await input.uncheck();
+      await expect(page.locator("#start-button")).toBeEnabled();
+    }
+    const posts = [];
+    await page.route("**/api/jobs", async (route) => {
+      posts.push(route.request().postDataJSON());
+      await route.fulfill({ contentType: "application/json", status: 202,
+        body: JSON.stringify({ job: { id: randomUUID(), mode: "fix-and-validate", status: "running",
+          request: "Reviewed draft code work", stages: {}, bugs: [], logs: [], activity: [] },
+        queue: [], history: [] }) });
+    });
+    await page.locator("#request").fill("Prepare draft code work with required local checks.");
+    await page.locator("#start-button").click();
+    await expect.poll(() => posts.length).toBe(1);
+    expect(posts[0].deferValidation).toBe(false);
+    expect(posts[0].skipLiveTests).toBe(false);
+    expect(posts[0].targetEnvironment).toBe("dev");
   } finally {
     await server?.close();
     rmSync(directory, { recursive: true, force: true });
@@ -2176,6 +2286,50 @@ test("dashboard exposes repository readiness through the running server", async 
   await expect(
     page.locator('input[name="recordPlaywrightVideo"]')
   ).toBeVisible();
+});
+
+test("staged commands and native tool choice are visible before starting a job", async ({ page }) => {
+  const directory = mkdtempSync(join(tmpdir(), "fixlab-staged-ui-"));
+  let instance;
+  try {
+    const profile = JSON.parse(readFileSync(join(repository, ".github", "fixlab", "repository-profile.json"), "utf8"));
+    profile.browserAutomation.validationPhases = {
+      syntheticScript: "test:synthetic", businessWriteScript: "test:business"
+    };
+    mkdirSync(join(directory, ".github", "fixlab"), { recursive: true });
+    writeFileSync(join(directory, ".github", "fixlab", "repository-profile.json"), JSON.stringify(profile));
+    instance = createDashboardServer({
+      repository: directory, packageRoot, browserOpener() {},
+      executor() { throw new Error("Viewing a validation plan must never start work"); }
+    });
+    const address = await instance.listen({ port: await availablePort() });
+    await page.goto(address.url);
+    await expect(page.locator('[name="allowAllTools"]')).toBeVisible();
+    await expect(page.locator('[name="allowAllTools"]')).not.toBeChecked();
+    await expect(page.locator("#run-options")).not.toHaveAttribute("open");
+    await expect(page.locator("#live-validation-plan")).toContainText(
+      "npm run test:synthetic (in .) → npm run test:business (in .)");
+    await page.locator("#run-options > summary").click();
+    await page.locator("#target-environment").selectOption("dev");
+    await page.locator("#run-options > summary").click();
+    await expect(page.locator("#dev-api-policy")).toBeVisible();
+    await expect(page.locator("#dev-api-policy")).toContainText("Persistent DEV business-write access is not configured");
+    await expect(page.locator("#live-validation-plan")).toContainText("fresh synthetic pass");
+    await page.locator("#run-options > summary").click();
+    await page.locator('[name="testMutationMode"]').selectOption("none");
+    await page.locator("#run-options > summary").click();
+    await expect(page.locator("#dev-api-policy")).toContainText("explicitly intercepts or prohibits business writes");
+    const rejected = await page.request.post(`${address.url}/api/jobs`, {
+      data: { request: "Validate the configured phases.", mode: "playwright-only", targetEnvironment: "sit" }
+    });
+    expect(rejected.status()).toBe(400);
+    expect((await rejected.json()).error).toContain("requires selecting DEV before starting");
+    const status = await page.request.get(`${address.url}/api/status`);
+    expect((await status.json()).job).toBeNull();
+  } finally {
+    await instance?.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
 });
 
 test("dashboard exposes multi-bug intake and resumable user input", async ({
@@ -3149,6 +3303,7 @@ test("chat workspace defaults to a compact composer and local repository navigat
   await page.setViewportSize({ width: 1500, height: 1000 });
   await page.goto(baseUrl);
   await expect(page.locator("#workspace-title")).toHaveText("Alpha workspace");
+  await expect(page.locator("#job-audit-open")).toBeHidden();
   await expect(page.locator("#chat-welcome")).toBeVisible();
   await expect(page.locator("#run-options")).not.toHaveAttribute("open");
   await expect(page.locator("#details-group")).not.toHaveAttribute("open");
@@ -3172,6 +3327,7 @@ test("chat workspace defaults to a compact composer and local repository navigat
   await page.screenshot({ path: test.info().outputPath("chat-workspace-desktop.png"), fullPage: true });
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(page.locator("#repository-navigation")).toBeHidden();
+  await expect(page.locator('[name="allowAllTools"]')).toBeInViewport();
   await expect(page.locator("#start-button")).toBeInViewport();
   await page.locator("#navigation-toggle").click();
   await expect(page.locator("#navigation-toggle")).toHaveAttribute("aria-expanded", "true");
@@ -3344,6 +3500,114 @@ function pendingQuestionJob(question) {
   job.runtimeRequests = [{ ...runtimeQuestionPrompt({ question }), id: randomUUID() }];
   return job;
 }
+
+test("job audit button and chat fallback link show the pinned trail without mutations", async ({ page }) => {
+  const posts = [];
+  page.on("request", request => { if (request.method() === "POST") { posts.push(request.url()); } });
+  const job = { id: randomUUID(), request: "Audit a synthetic source change",
+    mode: "fix-and-validate", status: "running", stages: {}, bugs: [], activity: [], logs: [],
+    diagnosticsCaptured: true };
+  await mockChatWorkspace(page, { job });
+  const event = { timestamp: "2026-01-01T00:00:00.000Z", tool: "edit",
+    phase: "completed", status: "failed", command: null, committedEdits: true, paths: ["src\\example.js"] };
+  let owner = "workspace-owner";
+  let auditReads = 0;
+  let concurrentReads = 0;
+  let maximumReads = 0;
+  await page.route("**/api/job/audit?*", async route => {
+    auditReads += 1;
+    concurrentReads += 1;
+    maximumReads = Math.max(maximumReads, concurrentReads);
+    if (auditReads === 1) { await new Promise(resolve => setTimeout(resolve, 1800)); }
+    const query = new URL(route.request().url()).searchParams;
+    expect(query.get("jobId")).toBe(job.id);
+    const matches = query.get("instanceId") === owner;
+    await route.fulfill({ status: matches ? 200 : 409, contentType: "application/json",
+      body: JSON.stringify(matches ? { jobId: job.id, instanceId: owner, repository: "C:\\code\\alpha",
+        events: [event], dropped: 2, notice: "Actual SDK events; raw results omitted." }
+        : { error: "The dashboard instance changed. Obtain a fresh audit link." }) });
+    concurrentReads -= 1;
+  });
+  await page.goto(baseUrl);
+  const diagnostics = page.getByRole("link", { name: "Download diagnostics ZIP", exact: true });
+  await expect(diagnostics).toHaveAttribute("href",
+    `/api/job/diagnostics?jobId=${job.id}&instanceId=workspace-owner`);
+  await page.getByRole("button", { name: "View audit trail", exact: true }).click();
+  await expect(page.locator("#job-audit-dialog")).toBeVisible();
+  await expect(page.locator("#job-audit-events")).toContainText("completed: failed");
+  await expect(page.locator("#job-audit-events")).toContainText("Confirmed file change");
+  await expect(page.locator("#job-audit-events a")).toHaveText("src\\example.js");
+  await expect(page.locator("#job-audit-status")).toContainText("2 older events omitted");
+  expect(maximumReads).toBe(1);
+  await page.getByRole("button", { name: "Close audit trail", exact: true }).click();
+  await page.goto(`${baseUrl}/?auditJobId=${job.id}&auditInstanceId=workspace-owner`);
+  await expect(page.locator("#job-audit-dialog")).toBeVisible();
+  await expect(page.locator("#job-audit-events")).toContainText("Confirmed file change");
+  owner = "replacement-owner";
+  await expect(page.locator("#job-audit-status")).toContainText("instance changed");
+  await expect(page.locator("#job-audit-events li")).toHaveCount(0);
+  expect(posts).toEqual([]);
+});
+
+test("MCP audit app updates live while expanded, stops on hide or errors and reads only its pinned job", async ({ page }) => {
+  const app = readFileSync(join(packageRoot, "mcp", "audit-app.html"), "utf8");
+  const selection = { repository: "C:\\code\\alpha", port: 4318, instanceId: randomUUID(), jobId: randomUUID() };
+  const result = { structuredContent: { selection, audit: { dropped: 0,
+    notice: "Actual SDK events only; raw results omitted.",
+    events: Array.from({ length: 12 }, () => ({ timestamp: "2026-01-01T00:00:00.000Z", tool: "rg", phase: "completed",
+      status: "succeeded", command: "npm test", committedEdits: false, paths: ["src/<img>.js"] })) } } };
+  await page.goto("about:blank");
+  await page.clock.install();
+  await page.setContent('<iframe id="audit-frame" title="Chat audit app"></iframe>');
+  await page.evaluate(({ app, result }) => {
+    window.auditCalls = [];
+    window.auditReject = false;
+    const frame = document.querySelector("#audit-frame");
+    window.addEventListener("message", event => {
+      if (event.source !== frame.contentWindow) { return; }
+      const message = event.data;
+      if (message.method === "ui/initialize") {
+        frame.contentWindow.postMessage({ jsonrpc: "2.0", id: message.id,
+          result: { protocolVersion: "2026-01-26", hostCapabilities: { serverTools: {} },
+            hostContext: { theme: "dark" } } }, "*");
+      } else if (message.method === "ui/notifications/initialized") {
+        frame.contentWindow.postMessage({ jsonrpc: "2.0", method: "ui/notifications/tool-result", params: result }, "*");
+      } else if (message.method === "tools/call") {
+        window.auditCalls.push(message.params);
+        result.structuredContent.audit.events.push({ ...result.structuredContent.audit.events.at(-1) });
+        frame.contentWindow.postMessage({ jsonrpc: "2.0", id: message.id,
+          result: window.auditReject ? { isError: true } : result }, "*");
+      }
+    });
+    frame.srcdoc = app;
+  }, { app, result });
+  const frame = page.frameLocator("#audit-frame");
+  await frame.getByRole("button", { name: "View audit trail", exact: true }).click();
+  await expect(frame.locator("html")).toHaveCSS("color-scheme", "dark");
+  await expect(frame.locator("#events")).toContainText("src/<img>.js");
+  await expect(frame.locator("#events li")).toHaveCount(13);
+  await expect(frame.locator("img")).toHaveCount(0);
+  await frame.locator("#events").evaluate(element => { element.scrollTop = 150; });
+  await frame.getByRole("button", { name: "Refresh recorded events" }).click();
+  const expected = { name: "fixlab_dashboard_audit", arguments: selection };
+  await expect.poll(() => page.evaluate(() => window.auditCalls)).toEqual([expected, expected]);
+  await expect(frame.getByRole("button", { name: "Refresh recorded events" })).toBeEnabled();
+  expect(await frame.locator("#events").evaluate(element => element.scrollTop)).toBe(150);
+  await frame.locator("#events").evaluate(element => { element.scrollTop = element.scrollHeight; });
+  await page.clock.fastForward(5000);
+  await expect.poll(() => page.evaluate(() => window.auditCalls)).toEqual([expected, expected, expected]);
+  await expect(frame.getByRole("button", { name: "Refresh recorded events" })).toBeEnabled();
+  expect(await frame.locator("#events").evaluate(element =>
+    element.scrollHeight - element.clientHeight - element.scrollTop)).toBeLessThan(8);
+  await frame.getByRole("button", { name: "Hide audit trail", exact: true }).click();
+  await page.clock.fastForward(20000);
+  expect(await page.evaluate(() => window.auditCalls)).toEqual([expected, expected, expected]);
+  await page.evaluate(() => { window.auditReject = true; });
+  await frame.getByRole("button", { name: "View audit trail", exact: true }).click();
+  await expect(frame.locator("#status")).toContainText("Live updates paused");
+  await page.clock.fastForward(20000);
+  expect(await page.evaluate(() => window.auditCalls)).toEqual([expected, expected, expected, expected]);
+});
 
 test("job summary shows recorded findings and gaps without execution, and refreshes the same job", async ({ page }) => {
   const posts = [];
@@ -3530,7 +3794,8 @@ test("local repository chat onboarding and settings require a reviewed apply and
     await page.locator("#add-local-repository").click();
     await page.locator("#repository-onboarding-answer").fill(directory);
     await page.locator("#repository-onboarding-form button[type=submit]").click();
-    for (const field of REPOSITORY_SETTING_FIELDS.filter((entry) => !entry.when)) {
+    for (const field of REPOSITORY_SETTING_FIELDS.filter((entry) =>
+      !entry.when || entry.when === "freshJobCheckout")) {
       await expect(page.locator("#repository-onboarding-label")).toHaveText(field.label);
       if (field.key === "name" || field.key === "branchUserId") {
         await page.locator("#repository-onboarding-answer").fill(field.key === "name" ? "Configured in chat" : "synthetic-user");
@@ -3554,6 +3819,9 @@ test("local repository chat onboarding and settings require a reviewed apply and
     await page.locator("[data-open=settings-group]").click();
     await page.locator("#repository-settings-load").click();
     await page.locator("#repository-settings-fields input[name=name]").fill("Updated repository settings");
+    await expect(page.locator("#repository-settings-fields input[name=freshJobCheckout]")).toBeChecked();
+    await page.locator("#repository-settings-fields input[name=syncRemote]").fill("upstream");
+    await page.locator("#repository-settings-fields input[name=syncBaseBranch]").fill("release/next");
     let releasePreview;
     const previewReady = new Promise((resolve) => { releasePreview = resolve; });
     await page.route("**/api/repository/configuration", async (route) => {
@@ -3572,10 +3840,16 @@ test("local repository chat onboarding and settings require a reviewed apply and
     await expect(page.locator("#repository-settings-review")).toBeVisible();
     await expect(page.locator("#repository-settings-fields input[name=name]")).toBeEnabled();
     expect(JSON.parse(readFileSync(profilePath, "utf8")).name).toBe("Configured in chat");
+    expect(JSON.parse(readFileSync(profilePath, "utf8")).worktreeSetup.baseBranch).toBe("main");
     page.once("dialog", (dialog) => dialog.accept());
     await page.locator("#repository-settings-apply").click();
     await expect(page.locator("#repository-settings-message")).toContainText("Repository settings saved");
     expect(JSON.parse(readFileSync(profilePath, "utf8")).name).toBe("Updated repository settings");
+    const updated = JSON.parse(readFileSync(profilePath, "utf8"));
+    expect(updated.worktreeSetup).toMatchObject({
+      mode: "isolated", remote: "upstream", baseBranch: "release/next"
+    });
+    expect(updated.pullRequests.defaultTargetBranch).toBe("main");
     expect(launches).toBe(0);
     expect(startedJobs).toEqual([]);
   } finally {

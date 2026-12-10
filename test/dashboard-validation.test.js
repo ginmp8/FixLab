@@ -64,6 +64,239 @@ function apiFixture() {
   return { repository, profile };
 }
 
+function stagedFixture() {
+  const { repository, profile } = fixture();
+  profile.environments = ["dev"];
+  profile.browserAutomation = {
+    workingDirectory: ".",
+    validationPhases: { syntheticScript: "test:synthetic", businessWriteScript: "test:business" },
+    testSynthesis: { enabled: true, defaultDataSource: "non-production-approved", mutationMode: "approved-write" },
+    dataSafety: { productionAllowed: false, devWrite: {
+      allowAll: true, origins: ["https://api.dev.example.test"],
+      scope: "api://fixture/write", sessionHelper: "session.mjs"
+    } }
+  };
+  writeFileSync(join(repository, ".gitignore"), "session.mjs\n");
+  writeFileSync(join(repository, "session.mjs"), "throw new Error('Runner policy must not authenticate');");
+  writeFileSync(join(repository, "package.json"), JSON.stringify({ scripts: {
+    "test:synthetic": 'node -e "process.exit(process.env.FIXLAB_LIVE_TEST_PHASE === \'synthetic\' && process.env.FIXLAB_DEV_API_MUTATION_MODE === \'intercepted\' && process.env.FIXLAB_DEV_API_SELECTED_MUTATION_MODE === \'intercepted\' ? 0 : 7)"',
+    "test:business": 'node -e "process.exit(process.env.FIXLAB_LIVE_TEST_PHASE === \'business-write\' && process.env.FIXLAB_DEV_API_MUTATION_MODE === \'approved-write\' ? 0 : 9)"'
+  } }));
+  writeFileSync(join(repository, ".github", "fixlab", "repository-profile.json"), JSON.stringify(profile));
+  const environment = { FIXLAB_DEV_API_ENVIRONMENT: "DEV", FIXLAB_DEV_API_MUTATION_MODE: "approved-write",
+    FIXLAB_DEV_API_SELECTED_MUTATION_MODE: "" };
+  return { repository, profile, environment, execution: {
+    environment, explicitTargetEnvironment: true, jobId: "11111111-1111-4111-8111-111111111111"
+  } };
+}
+
+test("staged DEV commands require real ordered runner results and never replay business writes", async () => {
+  const { repository, profile, execution } = stagedFixture();
+  try {
+    const session = new ValidationSession(repository, profile, "playwright-only", { advisory: true });
+    assert.deepEqual(session.gates.map(gate => gate.id), ["live-synthetic", "live-business-write"]);
+    assert.equal(session.summary().fullValidationPassed, false);
+    await assert.rejects(session.run("live-business-write", repository, profile, {
+      ...execution, spawn() { assert.fail("Blocked writes must not start a child process"); }
+    }), /fresh successful synthetic/);
+    assert.equal(session.summary().gates[1].status, "blocked");
+    const synthetic = await session.run("live-synthetic", repository, profile, execution);
+    assert.equal(synthetic.status, 0, synthetic.summary);
+    assert.equal(session.summary().fullValidationPassed, false);
+    let recorded = false;
+    const written = await session.run("live-business-write", repository, profile, {
+      ...execution, onBusinessWriteStart() {
+        assert.equal(session.executedGates().gates.find(gate => gate.id === "live-business-write").status, "running");
+        recorded = true;
+      }
+    });
+    assert.equal(written.status, 0, written.summary);
+    assert.equal(recorded, true);
+    assert.equal(session.verify().fullValidationPassed, true);
+    await assert.rejects(session.run("live-business-write", repository, profile, {
+      ...execution, spawn() { assert.fail("A completed business command must not be replayed"); }
+    }), /already attempted/);
+    assert.equal(session.summary().gates[1].status, "passed");
+    writeFileSync(join(repository, "session.mjs"), "// Changed ignored helper");
+    assert.ok(session.verify().gates.every(gate => gate.status === "stale"));
+  } finally { rmSync(repository, { recursive: true, force: true }); }
+});
+
+test("staged gate execution cannot infer explicit DEV from the effective environment or synthetic proof", async () => {
+  const { repository, profile, environment } = stagedFixture();
+  try {
+    const session = new ValidationSession(repository, profile, "playwright-only");
+    const synthetic = await session.run("live-synthetic", repository, profile, {
+      environment, explicitTargetEnvironment: true
+    });
+    assert.equal(synthetic.status, 0, synthetic.summary);
+    for (const explicitTargetEnvironment of [false, undefined]) {
+      for (const gate of ["live-business-write", "live-synthetic"]) {
+        await assert.rejects(session.run(gate, repository, profile, {
+          environment, explicitTargetEnvironment,
+          spawn() { assert.fail("An inferred environment must not dispatch a staged command."); }
+        }), /explicit DEV/u);
+      }
+    }
+  } finally { rmSync(repository, { recursive: true, force: true }); }
+});
+
+test("staged browser gates use a private job channel and revoke it after every outcome", async (t) => {
+  for (const outcome of ["passed", "failed", "cancelled"]) {
+    await t.test(outcome, async () => {
+      const { repository, profile, execution } = stagedFixture();
+      const names = ["URL", "KEY", "JOB", "ENV", "HELPER", "METHODS"].map(name => `FIXLAB_BROWSER_POST_${name}`);
+      const before = names.map(name => process.env[name]);
+      try {
+        writeFileSync(join(repository, "session.mjs"),
+          'export async function withApiToken(options, run) { await run("synthetic-value"); }\n');
+        writeFileSync(join(repository, "browser-journey.mjs"), `
+import assert from "node:assert/strict";
+const { forwardApprovedBrowserPost } = await import(process.env.FIXLAB_BROWSER_POST_HELPER);
+assert.equal(process.env.FIXLAB_BROWSER_POST_JOB, "11111111-1111-4111-8111-111111111111");
+let fulfilled = false;
+await forwardApprovedBrowserPost({
+  request: () => ({
+    method: () => "POST", url: () => "https://api.dev.example.test/items",
+    headers: () => ({ "content-type": "application/json" }),
+    postData: () => JSON.stringify({ name: "FIXLAB_TEST_001" })
+  }),
+  async fulfill(reply) {
+    assert.equal(reply.status, 201);
+    assert.equal(JSON.parse(reply.body.toString()).id, "synthetic-record");
+    fulfilled = true;
+  },
+  async abort() {}
+}, { environment: "DEV", purpose: "Verify synthetic item creation" });
+assert.equal(fulfilled, true);
+console.log("# tests 1"); console.log("# pass 1");
+`);
+        const pkg = JSON.parse(readFileSync(join(repository, "package.json"), "utf8"));
+        pkg.scripts["test:synthetic"] += ' && node -e "if (process.env.FIXLAB_BROWSER_POST_URL || process.env.FIXLAB_BROWSER_POST_KEY) process.exit(8)"';
+        pkg.scripts["test:business"] = "node browser-journey.mjs";
+        writeFileSync(join(repository, "package.json"), JSON.stringify(pkg));
+        const isolatedExecution = { ...execution, environment: {
+          ...execution.environment, FIXLAB_BROWSER_POST_URL: "http://127.0.0.1:1/post",
+          FIXLAB_BROWSER_POST_KEY: "0".repeat(64),
+          FIXLAB_BROWSER_POST_JOB: "22222222-2222-4222-8222-222222222222"
+        } };
+        const session = new ValidationSession(repository, profile, "playwright-only");
+        const synthetic = await session.run("live-synthetic", repository, profile, isolatedExecution);
+        assert.equal(synthetic.status, 0, synthetic.summary);
+        let recorded = false;
+        let requests = 0;
+        let signal;
+        const result = await session.run("live-business-write", repository, profile, {
+          ...isolatedExecution,
+          onBusinessWriteStart() { recorded = true; },
+          async request(target, options) {
+            assert.equal(recorded, true);
+            assert.deepEqual(names.map(name => process.env[name]), before);
+            assert.equal(target, "https://api.dev.example.test/items");
+            assert.equal(options.method, "POST");
+            assert.equal(options.headers.Authorization, "Bearer synthetic-value");
+            assert.equal(options.redirect, "manual");
+            requests++;
+            signal = options.signal;
+            if (outcome === "cancelled") {
+              session.cancel();
+              throw new Error("Synthetic cancelled request");
+            }
+            return new Response('{"id":"synthetic-record"}', {
+              status: outcome === "failed" ? 500 : 201,
+              headers: { "content-type": "application/json" }
+            });
+          }
+        });
+        assert.equal(result.status === 0, outcome === "passed", result.summary);
+        assert.equal(session.summary().gates.find(gate => gate.id === "live-business-write").status, outcome);
+        assert.equal(requests, 1);
+        assert.equal(signal.aborted, true, "The gate must close its private channel after execution.");
+        assert.deepEqual(names.map(name => process.env[name]), before);
+        await assert.rejects(session.run("live-business-write", repository, profile, execution), /already attempted/u);
+      } finally { rmSync(repository, { recursive: true, force: true }); }
+    });
+  }
+});
+
+test("staged business attempts survive recovery and missing history never authorizes a replay", async () => {
+  const { repository, profile, execution } = stagedFixture();
+  try {
+    for (const status of ["running", "passed", "failed", "cancelled", "stale"]) {
+      const session = new ValidationSession(repository, profile, "playwright-only", {
+        history: { complete: true, gates: [{ id: "live-business-write", status }] }
+      });
+      await assert.rejects(session.run("live-business-write", repository, profile, {
+        ...execution, spawn() { assert.fail("Recovered attempts must never dispatch again"); }
+      }), /already attempted/);
+    }
+    const unknown = new ValidationSession(repository, profile, "playwright-only", { history: null });
+    await assert.rejects(unknown.run("live-business-write", repository, profile, execution),
+      /history is unavailable/);
+  } finally { rmSync(repository, { recursive: true, force: true }); }
+});
+
+test("staged writes reject failed, changed and recovered synthetic proof", async (t) => {
+  for (const change of ["failed", "source", "helper", "recovered"]) {
+    await t.test(change, async () => {
+      const { repository, profile, execution } = stagedFixture();
+      try {
+        if (change === "failed") {
+          const path = join(repository, "package.json");
+          const pkg = JSON.parse(readFileSync(path, "utf8"));
+          pkg.scripts["test:synthetic"] = 'node -e "process.exit(7)"';
+          writeFileSync(path, JSON.stringify(pkg));
+        }
+        let session = new ValidationSession(repository, profile, "playwright-only");
+        const result = await session.run("live-synthetic", repository, profile, execution);
+        assert.equal(result.status, change === "failed" ? 7 : 0, result.summary);
+        if (change === "source") { writeFileSync(join(repository, "source.txt"), "changed"); }
+        if (change === "helper") { writeFileSync(join(repository, "session.mjs"), "// Changed helper revision"); }
+        if (change === "recovered") {
+          session = new ValidationSession(repository, profile, "playwright-only", { history: session.executedGates() });
+        }
+        await assert.rejects(session.run("live-business-write", repository, profile, {
+          ...execution, spawn() { assert.fail("Unverified synthetic proof must not unlock writes"); }
+        }), /fresh successful synthetic/);
+        assert.equal(session.summary().fullValidationPassed, false);
+      } finally { rmSync(repository, { recursive: true, force: true }); }
+    });
+  }
+});
+
+test("staged writes preserve explicit environment, read-only and DEV approval boundaries", async () => {
+  const { repository, profile, environment, execution } = stagedFixture();
+  try {
+    const session = new ValidationSession(repository, profile, "playwright-only");
+    const io = { ...execution, spawn() { assert.fail("An unauthorized command must not run"); } };
+    await assert.rejects(session.run("live-synthetic", repository, profile, {
+      ...io, environment: { ...environment, FIXLAB_DEV_API_ENVIRONMENT: "sit" }
+    }), /explicit DEV/);
+    for (const selected of ["none", "intercepted"]) {
+      await assert.rejects(session.run("live-business-write", repository, profile, {
+        ...io, environment: { ...environment, FIXLAB_DEV_API_SELECTED_MUTATION_MODE: selected }
+      }), /read-only or intercepted/);
+    }
+    profile.browserAutomation.dataSafety.devWrite.allowAll = false;
+    writeFileSync(join(repository, ".github", "fixlab", "repository-profile.json"), JSON.stringify(profile));
+    const noAccess = new ValidationSession(repository, profile, "playwright-only");
+    await assert.rejects(noAccess.run("live-business-write", repository, profile, { ...io, environment }),
+      /Configure reviewed persistent DEV API access/);
+    for (const invalid of [
+      { syntheticScript: "test;write", businessWriteScript: "test:business" },
+      { syntheticScript: "same", businessWriteScript: "same" },
+      { syntheticScript: "test:a", businessWriteScript: "test:b", timeoutSeconds: 0 }
+    ]) {
+      assert.throws(() => validationGates({ ...profile, browserAutomation: {
+        ...profile.browserAutomation, validationPhases: invalid
+      } }), /validationPhases|validation gate/);
+    }
+    assert.throws(() => validationGates({ ...profile, validation: { liveTestsRequired: false } }), /unit-only/);
+    assert.throws(() => validationGates({ ...profile,
+      browserAutomation: { ...profile.browserAutomation, mode: "api" } }), /API-only/);
+  } finally { rmSync(repository, { recursive: true, force: true }); }
+});
+
 function automaticFixture() {
   const { repository, profile } = apiFixture();
   delete profile.validation.apiOnly;

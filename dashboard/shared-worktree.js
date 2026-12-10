@@ -61,7 +61,7 @@ export function applySharedSetup(plan) {
   writeFileSync(current.path, `${JSON.stringify(plan.profile, null, 2)}\n`);
 }
 
-function refreshSharedCommit(repository, profile) {
+function refreshSharedCommit(repository, profile, onCommitBound) {
   if (!profile.worktreeSetup.bindExpectedCommit) {return;}
   requireIgnoredCommitProfile(repository);
   const current = sharedProfileFile(repository);
@@ -72,6 +72,7 @@ function refreshSharedCommit(repository, profile) {
   if (current.profile.validation.expectedCommit !== head) {
     current.profile.validation.expectedCommit = head;
     writeFileSync(current.path, `${JSON.stringify(current.profile, null, 2)}\n`);
+    onCommitBound?.(current.profile);
   }
 }
 
@@ -145,6 +146,9 @@ export function sharedWorktreeConfig(profile, repository) {
   if (profile.worktreeSetup.autoStash !== undefined && typeof profile.worktreeSetup.autoStash !== "boolean") {
     throw new Error("worktreeSetup.autoStash must be a boolean");
   }
+  if (profile.worktreeSetup.refreshAllJobs !== undefined && typeof profile.worktreeSetup.refreshAllJobs !== "boolean") {
+    throw new Error("worktreeSetup.refreshAllJobs must be a boolean");
+  }
   if (profile.worktreeSetup.bindExpectedCommit !== undefined &&
       typeof profile.worktreeSetup.bindExpectedCommit !== "boolean") {
     throw new Error("worktreeSetup.bindExpectedCommit must be a boolean");
@@ -155,7 +159,8 @@ export function sharedWorktreeConfig(profile, repository) {
     }
     requireIgnoredCommitProfile(root);
   }
-  return { remote, baseBranch, prefix, autoStash: profile.worktreeSetup.autoStash === true };
+  return { remote, baseBranch, prefix, autoStash: profile.worktreeSetup.autoStash === true,
+    refreshAllJobs: profile.worktreeSetup.refreshAllJobs === true };
 }
 
 export function reviewSharedWorktree(repository, profile, { autoStash = false } = {}) {
@@ -271,7 +276,7 @@ function recoveryRequired(repository, profile, message) {
   return error;
 }
 
-export function prepareSharedWorktree({ repository, profile, jobId, saved = null, resume = false, resourcesRunning = false, reviewedWorkspace = null, onStash = null }) {
+export function prepareSharedWorktree({ repository, profile, jobId, saved = null, resume = false, resourcesRunning = false, reviewedWorkspace = null, onStash = null, onCommitBound = null }) {
   const config = sharedWorktreeConfig(profile, repository);
   if (!config) {
     if (saved) {
@@ -297,7 +302,7 @@ export function prepareSharedWorktree({ repository, profile, jobId, saved = null
     const baseCommit = git(repository, [
       "merge-base", "HEAD", `refs/remotes/${config.remote}/${config.baseBranch}`
     ], "Existing branch base verification");
-    refreshSharedCommit(repository, profile);
+    refreshSharedCommit(repository, profile, onCommitBound);
     return {
       mode: "shared", branch: current.branch, baseCommit,
       remote: config.remote, baseBranch: config.baseBranch,
@@ -329,7 +334,7 @@ export function prepareSharedWorktree({ repository, profile, jobId, saved = null
       }
       git(repository, ["switch", "--no-guess", "--no-overwrite-ignore", branch], "Saved branch reacquisition");
     }
-    refreshSharedCommit(repository, profile);
+    refreshSharedCommit(repository, profile, onCommitBound);
     return saved;
   }
   if (resume) {
@@ -356,7 +361,7 @@ export function prepareSharedWorktree({ repository, profile, jobId, saved = null
     "rev-parse", "--verify", `refs/remotes/${config.remote}/${config.baseBranch}^{commit}`
   ], "Fetched base verification");
   git(repository, ["switch", "--no-guess", "--no-overwrite-ignore", "-c", branch, baseCommit], "New job branch creation");
-  refreshSharedCommit(repository, profile);
+  refreshSharedCommit(repository, profile, onCommitBound);
   return { mode: "shared", branch, baseCommit, remote: config.remote, baseBranch: config.baseBranch,
     ...(workspaceStash ? { workspaceStash } : {}) };
 }

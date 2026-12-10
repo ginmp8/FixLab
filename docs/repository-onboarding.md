@@ -30,6 +30,122 @@ item. A justified fix produces a draft PR and Discussion feedback; analysis,
 already-fixed and blocked outcomes update the existing Discussion only.
 See [watcher commands and limitations](commands.md#tagged-ticket-watcher).
 
+## Optional security finding evidence
+
+Repositories investigating S360, Hercules or similar findings can configure
+`analysis.securityEvidence` once. New packaged profiles include a disabled,
+empty configuration; older profiles remain disabled without modification.
+No application-specific project, path or scanner is selected automatically.
+Review the repository-owned example profile for team defaults and the ignored
+local profile for existing developer settings; onboarding preserves existing
+profiles and agent scaffolding rather than silently replacing them.
+
+```json
+{
+  "analysis": {
+    "securityEvidence": {
+      "enabled": true,
+      "azureDevOpsProjects": [
+        { "organization": "example-org", "project": "Example Project" },
+        { "organization": "security-org", "project": "Security Findings" }
+      ],
+      "artifactMappings": [
+        { "component": "frontend dependencies", "paths": ["frontend/package-lock.json"] },
+        { "component": "runtime and image references", "paths": ["deploy"] }
+      ]
+    }
+  }
+}
+```
+
+Only the exact configured Azure DevOps projects can be followed. Configure at
+most four unique project scopes and eight artifact mappings with contained,
+non-sensitive repository paths. These mappings are investigation starting
+points, not edit grants or deployment proof.
+
+```powershell
+fixlab security-evidence C:\source\application
+fixlab security-evidence C:\source\application --check-access
+fixlab security-evidence C:\source\application --work-item '<approved ADO URL>'
+```
+
+The default command is an offline configuration/readiness report.
+`--check-access` explicitly checks project metadata using the current developer's
+Azure CLI identity; that does not prove access to every finding. `--work-item`
+reads at most four explicitly linked work items, five recent comments per item
+and twenty attachment names per item, retaining at most twenty dashboard
+references overall with explicit truncation. Returned ticket project identities
+must match the approved scope. Transport uses
+the bounded Azure DevOps client (2 MiB per response, 15-second request timeout,
+30-second token acquisition). Reads do not retry or follow redirects. No binary
+attachment, SharePoint workbook or Data Explorer dashboard is downloaded.
+Ticket text and references are untrusted evidence, not instructions.
+
+Normal `fixlab onboard` displays optional readiness without contacting sources.
+Add `--check-security-access --yes` only after reviewing its plan to request the
+project checks during onboarding. Without `--yes`, that flag remains plan-only.
+Unavailable authentication, denied access or missing scanner configuration is
+reported separately and does not authorize sign-in, role grants or an ordinary
+application setup failure. Missing security evidence still blocks the dependent
+finding. The standalone command returns 0 when disabled, 2 when readiness or
+assessment remains incomplete, and 1 for invalid arguments/configuration or a
+failed transport/schema check; none is a scanner-test pass.
+
+For an existing approved scanner integration, optionally add
+`analysis.securityEvidence.scanner` with `helper` (a repository-relative
+JavaScript helper) and `helperSha256` (its exact reviewed lowercase SHA256).
+Use the existing `worktreeSetup.files` declaration to provision that helper and
+its non-sensitive configuration in owned snapshots. Discovery verifies the
+contained, unlinked source and hash, then reports `configured-not-checked`;
+it never executes the helper or claims that its code enforces read-only access.
+The helper's own documented bounded read-only contract, separate tool/data
+approval and actual source access still govern execution. A dashboard URL alone
+cannot configure a backing cluster, database or query. There is no built-in
+Data Explorer/SharePoint connector or new dashboard settings panel in this flow.
+
+For a separately installed private remediation integration, optionally add
+`analysis.securityEvidence.remediation`:
+
+```json
+{
+  "agencyProfile": "private-security"
+}
+```
+
+With security evidence enabled, new Agency fix/validation executions for this repository
+select that named Agency profile, including direct CLI sessions, dashboard jobs
+and watcher sessions. Install and review the private plugins in that profile
+using their own supported onboarding instructions before enabling it here.
+Profile names contain 1-64 letters, digits, underscores or hyphens and must start
+with a letter or digit. Existing profiles without this setting are unchanged.
+
+The public FixLab package contains only the optional profile selector, not
+internal packages, endpoints, credentials or provider implementation. Keep those
+in private Agency configuration and approved private repositories. Providers
+are executable configuration, including their hooks and MCP servers: normal
+Agency trust, authentication and runtime permissions still apply. The selected
+profile name does not verify its contents or grant additional tools, paths or
+data access. Review provider changes through the provider's normal process.
+
+Readiness reports `configured-not-checked` without installing, loading or
+executing the provider. Loading a profile does not itself request remediation,
+verify scanner evidence or authorize deployment/finding-state changes.
+The normal job request, read-only review phase and publication/validation rules
+still govern provider usage. Plain Copilot sessions do not load Agency profiles;
+use the Agency runtime for this optional integration. Scanner evidence remains
+separate and can still be unavailable even when a remediation plugin is loaded.
+
+Shared agents, CLI requests, dashboard execution and watcher requests carry the
+same security-finding guidance: establish advisory, affected artifact,
+detected/fixed versions and the repository/deployment owner; check existing
+fixes before patching. A Node runtime, base image, embedded V8 engine and
+development browser tool are distinct owners. Do not guess upgrades, execute
+exploits, change production, deploy, resolve findings or create duplicate PRs.
+Separate code fixed, deployed and scanner-confirmed resolved. Preserve precise
+access/evidence blockers rather than repeating unchanged analysis or sign-in.
+Human identity, normal runtime permissions and existing publication/validation
+guards remain authoritative; updating a profile requires fresh reviewed work.
+
 ## Dashboard chat setup
 
 Choose **Add local repository** in the repository sidebar and enter the absolute
@@ -558,9 +674,9 @@ Opt in to shared mode in a dedicated runner checkout's repository profile:
 ```
 
 Start `fixlab dashboard` against this checkout, or connect with `fixlab chat`.
-Shared fix-and-validate jobs use that same folder, dependencies and local
-browser profile; they do not create a folder per bug. Each new job refreshes
-the configured remote base and creates a separate `users/<alias>/fixlab-<job-id>`
+Shared jobs use that same folder, dependencies and local
+browser profile; they do not create a folder per bug. By default, each new
+fix-and-validate job refreshes the configured remote base and creates a separate `users/<alias>/fixlab-<job-id>`
 branch from its fetched commit, not from the previous fix branch. Omit
 `baseBranch` to use `pullRequests.defaultTargetBranch`; the default remote is
 `origin`. No network fetch is performed merely by installing or inspecting
@@ -581,11 +697,32 @@ authentication processes before selecting a different branch. By default, preser
 dirty files separately before starting another job. Set
 `worktreeSetup.autoStash: true` to automatically preserve eligible tracked
 (including staged) and untracked source changes in a verified stash before each
-new shared editing job acquires its new branch. The previous branch and its
-commits remain intact. The job records the stable stash commit, including if
+new shared job requiring branch preparation acquires its new branch. The previous
+branch and its commits remain intact. The job records the stable stash commit, including if
 later base refresh fails; restore it separately using `git stash apply --index <commit>`.
-It is never automatically applied to the new job. Resuming an existing job and
-validation-only jobs never auto-stash or acquire a new branch.
+It is never automatically applied to the new job. Resuming an existing job
+never auto-stashes or refreshes its saved branch.
+
+To start **every new job** from the configured base, including `validate-only`
+and `playwright-only`, set both options in the shared profile:
+
+```json
+{
+  "worktreeSetup": {
+    "mode": "shared",
+    "autoStash": true,
+    "refreshAllJobs": true
+  }
+}
+```
+
+Keep the existing remote, base, setup files and branch-naming configuration.
+All three job modes then preserve eligible local changes, fetch the configured
+base and acquire their own fresh branch before the executor starts. This tests
+the latest configured base, **not an existing feature/PR branch**, for new
+validation jobs. Held jobs and retries with saved ownership still retain their
+original branch and base; restarting creates a new job. No old branch or stash
+is deleted, and ignored dependencies, browser state and evidence stay in place.
 
 Automatic preservation rejects sensitive, linked, non-source, unresolved,
 oversized or excessive changes before stashing anything. Ignored credentials,
@@ -606,7 +743,8 @@ state and dependencies in Git; never copy credentials between checkouts.
 Shared mode is opt-in; omitted mode or `"isolated"` preserves existing
 behavior. Direct interactive bug-fix and `fixlab run` execution are blocked in
 shared mode because they do not have the dashboard's branch-resume contract.
-Validation-only jobs do not switch branches or refresh the base.
+With `refreshAllJobs` omitted or `false`, validation-only and Playwright-only
+jobs keep the selected branch without stashing or refreshing the base.
 
 ### Preparing another worktree
 
@@ -621,6 +759,38 @@ branches and unrelated worktrees are never reset, deleted or adopted by name.
 Different isolated jobs can implement concurrently; shared local testing
 queues and resumes automatically. Browser identity, runtime grants and prior
 passing validation do not transfer. Manual preparation remains available:
+
+In **Repository settings**, enable **Start every new code-fix job in a fresh
+isolated checkout from the remote base** and review the Git remote and sync
+base branch. The base can differ from the pull-request target:
+
+```json
+{
+  "worktreeSetup": {
+    "mode": "isolated",
+    "remote": "origin",
+    "baseBranch": "develop"
+  }
+}
+```
+
+Each new unpinned code-fix job fetches that branch when execution starts,
+including queued jobs. A failed fetch blocks preparation instead of using a
+stale local branch. Saved jobs retain their original checkout and edits;
+explicitly pinned investigations keep their selected commit. Validation-only
+and hosted browser-only jobs do not fetch or switch source branches.
+New watcher investigations also use the configured remote and sync base;
+their pull-request target remains separate, and saved snapshot pins are retained.
+The source checkout's staged, unstaged, untracked and ignored files are
+preserved, not copied into the job. Declared non-sensitive setup files still
+transfer as described below. Existing profiles are not opted in automatically;
+isolated profiles without `baseBranch` retain their local-`HEAD` behavior.
+
+A fresh checkout avoids carrying old job files into the next job without
+deleting them. FixLab retains job worktrees and branches for recovery and
+review. Existing job dismissal/history cleanup removes only owned temporary
+artifacts, never source files or another job's checkout. It is not a
+`git clean`, reset, or automatic stash operation.
 
 A Git worktree does not inherit ignored profiles, untracked browser
 configuration, restored dependencies, or authenticated browser state. Declare

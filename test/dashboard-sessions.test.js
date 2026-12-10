@@ -2,14 +2,134 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { createServer } from "node:http";
-import test from "node:test";
+import test, { after } from "node:test";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createSessionRegistry } from "../dashboard/sessions.js";
 import { createExecutorLease } from "../dashboard/executor-lease.js";
 import { recoverRepositorySessions, reviewSessionRecovery, sessionRecoveryContext } from "../dashboard/session-recovery.js";
+
+// Discovery fixtures must not enumerate the developer's retained or running sessions.
+const suiteTemp = mkdtempSync(join(tmpdir(), "fixlab-session-tests-"));
+const inheritedTemp = Object.fromEntries(["TEMP", "TMP", "TMPDIR"].map(name => [name, process.env[name]]));
+for (const name of Object.keys(inheritedTemp)) { process.env[name] = suiteTemp; }
+after(() => {
+  for (const [name, value] of Object.entries(inheritedTemp)) {
+    if (value === undefined) { delete process.env[name]; }
+    else { process.env[name] = value; }
+  }
+  rmSync(suiteTemp, { recursive: true, force: true });
+});
+
+test("unregister removes only an empty owned scope and preserves other owner records", () => {
+  const repository = join(tmpdir(), `fixlab-unregister-${randomUUID()}`);
+  const first = createSessionRegistry(repository);
+  const second = createSessionRegistry(repository);
+  const directory = join(tmpdir(), "fixlab-dashboard-sessions", first.scopeId);
+  first.register("http://127.0.0.1:4317");
+  second.register("http://127.0.0.1:4318");
+  try {
+    first.unregister();
+    assert.equal(existsSync(join(directory, `${second.id}.json`)), true);
+    second.unregister();
+    assert.equal(existsSync(directory), false);
+    first.register("http://127.0.0.1:4317");
+    writeFileSync(join(directory, "retained-receipt.json"), "{}");
+    first.unregister();
+    assert.equal(readFileSync(join(directory, "retained-receipt.json"), "utf8"), "{}");
+  } finally {
+    first.unregister();
+    second.unregister();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("registration survives a peer retiring the empty scope before its owner write", t => {
+  const repository = join(tmpdir(), `fixlab-registration-race-${randomUUID()}`);
+  const first = createSessionRegistry(repository);
+  const second = createSessionRegistry(repository);
+  const directory = join(tmpdir(), "fixlab-dashboard-sessions", first.scopeId);
+  const secondPath = join(directory, `${second.id}.json`);
+  first.register("http://127.0.0.1:4317");
+  const write = fs.writeFileSync;
+  let retired = false;
+  t.mock.method(fs, "writeFileSync", (path, ...args) => {
+    if (path === secondPath && !retired) {
+      retired = true;
+      first.unregister();
+    }
+    return write(path, ...args);
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+    first.unregister();
+    if (existsSync(secondPath)) { second.unregister(); }
+    rmSync(directory, { recursive: true, force: true });
+  });
+  second.register("http://127.0.0.1:4318");
+  assert.equal(retired, true);
+  assert.equal(JSON.parse(readFileSync(secondPath, "utf8")).id, second.id);
+  assert.throws(() => second.register("http://127.0.0.1:4318"), { code: "EEXIST" });
+});
+
+test("failed registration surfaces filesystem errors without claiming ownership", t => {
+  const write = fs.writeFileSync;
+  let writes = 0;
+  let failure;
+  t.mock.method(fs, "writeFileSync", (path, ...args) => {
+    if (failure) {
+      writes += 1;
+      throw Object.assign(new Error("registration failed"), { code: failure });
+    }
+    return write(path, ...args);
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
+  for (const code of ["EACCES", "ENOENT"]) {
+    const registry = createSessionRegistry(join(tmpdir(), `fixlab-registration-error-${randomUUID()}`));
+    failure = code;
+    writes = 0;
+    assert.throws(() => registry.register("http://127.0.0.1:4317"), { code });
+    assert.equal(writes, code === "ENOENT" ? 2 : 1);
+    assert.throws(() => registry.checkpoint(true), /not registered/);
+    failure = null;
+    registry.register("http://127.0.0.1:4317");
+    registry.unregister();
+  }
+});
+
+test("discovery tolerates an empty scope removed during directory enumeration", async t => {
+  const registry = createSessionRegistry(join(tmpdir(), `fixlab-discovery-race-${randomUUID()}`));
+  registry.register("http://127.0.0.1:4317");
+  const root = join(tmpdir(), "fixlab-dashboard-sessions");
+  const readdir = fs.readdirSync;
+  let removed = false;
+  t.mock.method(fs, "readdirSync", (directory, options) => {
+    const entries = readdir(directory, options);
+    if (directory === root && !removed) {
+      removed = true;
+      registry.unregister();
+    }
+    return entries;
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+    registry.unregister();
+  });
+  assert.deepEqual(await registry.repositories(), { repositories: [], unavailableCount: 0 });
+  assert.equal(removed, true);
+});
 
 test("session ownership rejects external URLs and arbitrary owner identifiers", async () => {
   const registry = createSessionRegistry(randomUUID());

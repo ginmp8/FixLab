@@ -13,10 +13,47 @@ import {
 import { request as httpsRequest } from "node:https";
 import { tmpdir } from "node:os";
 import { basename, isAbsolute, join, resolve } from "node:path";
+import { safeRuntimeText } from "./runtime-requests.js";
+import { sanitizeCommandOutput } from "../bin/structured-command.js";
 
 export const MAX_SCREENSHOTS = 5;
 export const MAX_SCREENSHOT_BYTES = 2 * 1024 * 1024;
 export const MAX_SCREENSHOT_TOTAL_BYTES = 8 * 1024 * 1024;
+const metadataHtmlTags = /<(?:[^"'<>]|"[^"]*"|'[^']*')*>/gu;
+
+function metadataHtmlRepresentations(value, tags) {
+  const candidates = [];
+  for (let pass = 0; pass < 16; pass++) {
+    const stripped = stripIgnoredHtmlElements(value, "").replace(tags, "");
+    const decoded = decodeAzureDevOpsHtmlEntities(stripped)
+      .replace(/&colon;/giu, ":").replace(/&sol;/giu, "/")
+      .replace(/&commat;/giu, "@").replace(/&equals;/giu, "=")
+      .replace(/&Tab;/giu, "\t").replace(/&NewLine;/giu, "\n");
+    candidates.push(stripped, decoded, decoded.replace(/[\t\r\n]/gu, ""));
+    if (decoded === value) { return candidates; }
+    value = decoded;
+  }
+  return null;
+}
+
+export function metadataTextRepresentations(value) {
+  const joined = metadataHtmlRepresentations(value, metadataHtmlTags);
+  const displayFragments = metadataHtmlRepresentations(value, /<[^>]+>/gu);
+  if (joined === null || displayFragments === null) { return null; }
+  return [
+    value,
+    sanitizeAzureDevOpsHtml(value),
+    ...new Set([...joined, ...displayFragments])
+  ];
+}
+
+export function safeMetadataText(value, limit) {
+  if (!safeRuntimeText(value, limit)) { return false; }
+  const candidates = metadataTextRepresentations(value);
+  return candidates !== null && candidates.every(candidate =>
+    safeRuntimeText(candidate, limit) && sanitizeCommandOutput(candidate) === candidate &&
+    !/https?:\/\/[^/\s"'<>]+@/iu.test(candidate));
+}
 const azureDevOpsResource = "499b84ac-1321-427f-aa17-267ca6975798";
 const imageTypes = new Map([
   ["image/png", new Set([".png"])],
@@ -294,16 +331,14 @@ export function parseAzureDevOpsWorkItem(value, profile = {}) {
   };
 }
 
-export function sanitizeAzureDevOpsHtml(value) {
-  if (typeof value !== "string" || !value.trim()) {
-    return "";
-  }
+function stripIgnoredHtmlElements(value, replacement) {
   return value
-    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, " ")
-    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, " ")
-    .replace(/<(?:br|\/p|\/div|\/li|\/h[1-6])\s*\/?>/gi, "\n")
-    .replace(/<li\b[^>]*>/gi, "- ")
-    .replace(/<[^>]+>/g, " ")
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script(?=[\s/>])[^>]*>/gi, replacement)
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style(?=[\s/>])[^>]*>/gi, replacement);
+}
+
+function decodeAzureDevOpsHtmlEntities(value) {
+  return value
     .replace(/&nbsp;/gi, " ")
     .replace(/&amp;/gi, "&")
     .replace(/&lt;/gi, "<")
@@ -313,7 +348,17 @@ export function sanitizeAzureDevOpsHtml(value) {
     .replace(/&#(\d+);/g, (_, code) => String.fromCodePoint(Number(code)))
     .replace(/&#x([0-9a-f]+);/gi, (_, code) =>
       String.fromCodePoint(Number.parseInt(code, 16))
-    )
+    );
+}
+
+export function sanitizeAzureDevOpsHtml(value) {
+  if (typeof value !== "string" || !value.trim()) {
+    return "";
+  }
+  return decodeAzureDevOpsHtmlEntities(stripIgnoredHtmlElements(value, " ")
+    .replace(/<(?:br|\/p|\/div|\/li|\/h[1-6])\s*\/?>/gi, "\n")
+    .replace(/<li\b[^>]*>/gi, "- ")
+    .replace(/<[^>]+>/g, " "))
     .replace(/[ \t]+\n/g, "\n")
     .replace(/\n[ \t]+/g, "\n")
     .replace(/[ \t]{2,}/g, " ")
@@ -377,35 +422,72 @@ function workItemText(value, maximumLength) {
   return sanitizeAzureDevOpsHtml(value).slice(0, maximumLength);
 }
 
-function defaultTokenProvider() {
-  const result = spawnSync(
-    "az",
-    [
-      "account",
-      "get-access-token",
-      "--resource",
-      azureDevOpsResource,
-      "--query",
-      "accessToken",
-      "--output",
-      "tsv"
-    ],
-    {
-      encoding: "utf8",
-      shell: process.platform === "win32",
-      windowsHide: true
+export function createAzureDevOpsTokenProvider({ run = spawnSync, now = Date.now } = {}) {
+  let cached;
+  const failure = (message, code) => Object.assign(new Error(message), { code });
+  return Object.assign(() => {
+    if (cached && now() < cached.until) { return cached.token; }
+    cached = null;
+    let result;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      result = run("az", [
+        "account", "get-access-token", "--resource", azureDevOpsResource, "--output", "json"
+      ], {
+        encoding: "utf8", shell: process.platform === "win32", windowsHide: true,
+        timeout: 30000, maxBuffer: 65536
+      });
+      if (result.error?.code !== "ETIMEDOUT") { break; }
     }
-  );
-  const token = result.status === 0 ? result.stdout.trim() : "";
-  if (!token) {
-    throw new Error(
-      "Azure CLI authentication is unavailable. Install Azure CLI and run az login with access to the requested Azure DevOps organization."
-    );
-  }
-  return token;
+    if (result.error?.code === "ETIMEDOUT") {
+      throw failure("Azure CLI token acquisition timed out twice after 30 seconds; sign-in validity was not determined.",
+        "FIXLAB_ADO_TOKEN_TIMEOUT");
+    }
+    if (result.error || result.status !== 0) {
+      const codes = [...new Set(String(result.stderr ?? "").match(/\bAADSTS\d{5,12}\b/gu) ?? [])].slice(0, 3);
+      throw failure(`Azure CLI could not obtain an Azure DevOps token (exit ${Number.isInteger(result.status) ? result.status : "unavailable"}${codes.length ? `; ${codes.join(", ")}` : ""}). Verify Azure CLI installation, sign-in and organization access.`,
+        "FIXLAB_ADO_TOKEN_UNAVAILABLE");
+    }
+    let value;
+    try { value = JSON.parse(result.stdout); } catch {
+      throw failure("Azure CLI returned invalid token JSON; no credentials were recorded.", "FIXLAB_ADO_TOKEN_RESPONSE");
+    }
+    if (typeof value?.accessToken !== "string" || !value.accessToken.trim() || /\s/u.test(value.accessToken)) {
+      throw failure("Azure CLI returned no valid access token.", "FIXLAB_ADO_TOKEN_RESPONSE");
+    }
+    const expires = typeof value.expires_on === "number" && Number.isSafeInteger(value.expires_on)
+      ? value.expires_on * 1000 : null;
+    const current = now();
+    if (expires !== null && expires <= current) {
+      throw failure("Azure CLI returned an expired access token.", "FIXLAB_ADO_TOKEN_RESPONSE");
+    }
+    if (expires !== null && expires - current > 120000) {
+      cached = { token: value.accessToken, until: Math.min(expires - 120000, current + 300000) };
+    }
+    return value.accessToken;
+  }, { invalidate() { cached = null; } });
 }
 
-function defaultRequestJson(url, token, { method = "GET", body, contentType = "application/json" } = {}) {
+export const azureDevOpsToken = createAzureDevOpsTokenProvider();
+
+function invalidateRejectedAzureDevOpsToken(error, tokenProvider) {
+  if (error?.httpStatus !== 401) { return false; }
+  if (typeof tokenProvider.invalidate === "function") { tokenProvider.invalidate(); }
+  return true;
+}
+
+function azureDevOpsFailure(error, token, tokenProvider) {
+  invalidateRejectedAzureDevOpsToken(error, tokenProvider);
+  const message = String(error?.message ?? error);
+  return Object.assign(new Error((token ? message.split(token).join("[REDACTED]") : message)
+    .replace(/Bearer\s+\S+/gi, "Bearer [REDACTED]")), {
+    ...(["FIXLAB_ADO_TOKEN_TIMEOUT", "FIXLAB_ADO_TOKEN_UNAVAILABLE", "FIXLAB_ADO_TOKEN_RESPONSE"].includes(error?.code)
+      ? { code: error.code } : {}),
+    ...(Number.isInteger(error?.httpStatus) && error.httpStatus >= 400 && error.httpStatus <= 599
+      ? { httpStatus: error.httpStatus } : {})
+  });
+}
+
+export function azureDevOpsRequestJson(url, token, { method = "GET", body, contentType = "application/json" } = {}) {
   return new Promise((resolveRequest, reject) => {
     const payload = body === undefined ? undefined :
       Buffer.isBuffer(body) && contentType === "application/octet-stream" ? body : JSON.stringify(body);
@@ -433,19 +515,19 @@ function defaultRequestJson(url, token, { method = "GET", body, contentType = "a
           }
         });
         response.on("end", () => {
+          if (response.statusCode < 200 || response.statusCode >= 300) {
+            reject(
+              Object.assign(new Error(
+                `Azure DevOps returned HTTP ${response.statusCode}. Verify the work item and your access.`
+              ), { httpStatus: response.statusCode })
+            );
+            return;
+          }
           if (size > 2 * 1024 * 1024) {
             reject(new Error("Azure DevOps response exceeded 2 MiB"));
             return;
           }
           const text = Buffer.concat(chunks).toString("utf8");
-          if (response.statusCode < 200 || response.statusCode >= 300) {
-            reject(
-              new Error(
-                `Azure DevOps returned HTTP ${response.statusCode}. Verify the work item and your access.`
-              )
-            );
-            return;
-          }
           try {
             resolveRequest(JSON.parse(text));
           } catch {
@@ -485,9 +567,9 @@ function defaultRequestBuffer(url, token) {
         response.on("end", () => {
           if (response.statusCode < 200 || response.statusCode >= 300) {
             reject(
-              new Error(
+              Object.assign(new Error(
                 `Azure DevOps image returned HTTP ${response.statusCode}`
-              )
+              ), { httpStatus: response.statusCode })
             );
             return;
           }
@@ -607,11 +689,11 @@ function downloadedImageName(workItemId, candidate, mimeType, index) {
 }
 
 export function createAzureDevOpsLoader({
-  tokenProvider = defaultTokenProvider,
-  requestJson = defaultRequestJson,
+  tokenProvider = azureDevOpsToken,
+  requestJson = azureDevOpsRequestJson,
   requestBuffer = defaultRequestBuffer
 } = {}) {
-  async function loadTarget(target, token) {
+  async function loadTarget(target, token, authentication) {
     const apiUrl =
       `https://dev.azure.com/${encodeURIComponent(target.organization)}/` +
       `${encodeURIComponent(target.project)}/_apis/wit/workitems/` +
@@ -624,24 +706,23 @@ export function createAzureDevOpsLoader({
       requestJson(apiUrl, token),
       requestJson(commentsUrl, token).then(
         (response) => ({ response, warning: "" }),
-        () => ({
-          response: { comments: [] },
-          warning:
-            "Azure DevOps comments could not be loaded. Verify comment access and retry if comments are required."
-        })
+        error => {
+          const rejected = invalidateRejectedAzureDevOpsToken(error, tokenProvider);
+          if (rejected) { authentication.rejected = true; }
+          return {
+            response: { comments: [] },
+            warning: rejected
+              ? "Azure DevOps comments authentication was rejected. Sign in before loading comments again."
+              : "Azure DevOps comments could not be loaded. Verify comment access and retry if comments are required."
+          };
+        }
       )
     ]);
     const commentResponse = commentResult.response;
     const fields = item?.fields ?? {};
-    const fallbackWebUrl =
+    const webUrl =
       `https://dev.azure.com/${encodeURIComponent(target.organization)}/` +
       `${encodeURIComponent(target.project)}/_workitems/edit/${target.id}`;
-    const linkedWebUrl = item?._links?.html?.href;
-    const webUrl =
-      typeof linkedWebUrl === "string" &&
-      /^https:\/\/dev\.azure\.com\//i.test(linkedWebUrl)
-        ? linkedWebUrl
-        : fallbackWebUrl;
     return {
       id: Number(fields["System.Id"] ?? item.id ?? target.id),
       revision: Number.isSafeInteger(item.rev) && item.rev > 0 ? item.rev : null,
@@ -684,13 +765,18 @@ export function createAzureDevOpsLoader({
     };
   }
 
-  async function loadImages(items, token) {
+  async function loadImages(items, token, authentication) {
     let totalBytes = 0;
     let count = 0;
     for (const item of items) {
       item.screenshots = [];
       item.imagesWarning = "";
       for (const candidate of item.imageCandidates) {
+        if (authentication.rejected) {
+          item.imagesWarning =
+            "Azure DevOps images were not loaded because authentication was rejected. Sign in before loading images again.";
+          break;
+        }
         if (count >= MAX_SCREENSHOTS) {
           item.imagesWarning =
             "Additional Azure DevOps images were omitted by the five-image limit.";
@@ -728,9 +814,12 @@ export function createAzureDevOpsLoader({
           });
           totalBytes += downloaded.buffer.length;
           count += 1;
-        } catch {
-          item.imagesWarning =
-            "One or more Azure DevOps images could not be loaded.";
+        } catch (error) {
+          const rejected = invalidateRejectedAzureDevOpsToken(error, tokenProvider);
+          if (rejected) { authentication.rejected = true; }
+          item.imagesWarning = rejected
+            ? "Azure DevOps images authentication was rejected. Sign in before loading images again."
+            : "One or more Azure DevOps images could not be loaded.";
         }
       }
       delete item.imageCandidates;
@@ -739,13 +828,14 @@ export function createAzureDevOpsLoader({
 
   async function withToken(targets, includeImages = true) {
     let token;
+    const authentication = { rejected: false };
     try {
       token = await tokenProvider();
       const items = await Promise.all(
-        targets.map((target) => loadTarget(target, token))
+        targets.map((target) => loadTarget(target, token, authentication))
       );
       if (includeImages) {
-        await loadImages(items, token);
+        await loadImages(items, token, authentication);
       } else {
         for (const item of items) {
           delete item.imageCandidates;
@@ -753,11 +843,7 @@ export function createAzureDevOpsLoader({
       }
       return items;
     } catch (error) {
-      const message = String(error?.message ?? error);
-      if (token && message.includes(token)) {
-        throw new Error(message.split(token).join("[REDACTED]"));
-      }
-      throw new Error(message.replace(/Bearer\s+\S+/gi, "Bearer [REDACTED]"));
+      throw azureDevOpsFailure(error, token, tokenProvider);
     } finally {
       token = null;
     }
@@ -788,7 +874,7 @@ export function loadRepositoryProfile(repository) {
 }
 
 export function createAzureDevOpsTicketClient({
-  profile, tokenProvider = defaultTokenProvider, requestJson = defaultRequestJson
+  profile, tokenProvider = azureDevOpsToken, requestJson = azureDevOpsRequestJson
 }) {
   const target = parseAzureDevOpsWorkItem("1", profile);
   const base = `https://dev.azure.com/${encodeURIComponent(target.organization)}/${encodeURIComponent(target.project)}/_apis`;
@@ -799,9 +885,7 @@ export function createAzureDevOpsTicketClient({
       token = await tokenProvider();
       return await requestJson(`${base}/${path}`, token, options);
     } catch (error) {
-      const message = String(error?.message ?? error);
-      throw new Error((token ? message.split(token).join("[REDACTED]") : message)
-        .replace(/Bearer\s+\S+/gi, "Bearer [REDACTED]"));
+      throw azureDevOpsFailure(error, token, tokenProvider);
     } finally {
       token = null;
     }
@@ -979,8 +1063,18 @@ export function createAzureDevOpsTicketClient({
             pr.repository?.id?.toLowerCase() !== parts[1].toLowerCase()) {
           throw new Error("A linked PR could not be verified in the reviewed repository; inspect its work-item link.");
         }
+        const rawTitle = pr.title ?? "";
+        const title = sanitizeAzureDevOpsHtml(rawTitle);
+        const targetBranch = typeof pr.targetRefName === "string" && /^refs\/heads\/[A-Za-z0-9._/-]{1,200}$/u.test(pr.targetRefName)
+          ? pr.targetRefName.slice("refs/heads/".length) : null;
+        if (targetBranch !== null && !safeMetadataText(targetBranch, 200)) {
+          throw new Error("Linked PR metadata contains sensitive target-branch content.");
+        }
         results.push({
           id, status: pr.status, isDraft: pr.isDraft === true,
+          title: safeMetadataText(rawTitle, 10000) && safeMetadataText(title, 10000)
+            ? title.slice(0, 200) : "[Sensitive detail omitted]",
+          targetBranch,
           webUrl: `https://dev.azure.com/${encodeURIComponent(target.organization)}/${encodeURIComponent(target.project)}/_git/${encodeURIComponent(repository)}/pullrequest/${id}`
         });
       }

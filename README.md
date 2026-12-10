@@ -48,6 +48,15 @@ See [shared setup](docs/repository-onboarding.md#reusing-one-checkout-for-sequen
 
 ## What you can do
 
+For S360/Hercules and similar security findings, optional
+[security-evidence onboarding](docs/repository-onboarding.md#optional-security-finding-evidence)
+configures each repository's approved linked-ticket sources, artifact mappings
+and reviewed scanner helper. `fixlab security-evidence` reports missing access
+or configuration separately from application readiness. It never grants
+permissions, executes a scanner helper or starts a watcher during setup.
+An optional private Agency profile can supply internal remediation plugins
+without bundling their code, endpoints or credentials in FixLab.
+
 | Workflow | Outcome |
 | --- | --- |
 | Fix a bug or small enhancement | Scoped changes, validation evidence, and an authorized pull request |
@@ -65,6 +74,9 @@ are excluded; the tag and reviewed area filters still apply.
 Use **Watcher jobs** in the existing dashboard for attempt status,
 recorded activity, check outcomes and work-item/PR links. **Review interrupted
 attempt** offers separately confirmed recovery without editing private files.
+`Polling` means ADO reads are underway; `idle` confirms a completed scan and lists
+the checked tickets. Token-acquisition failures remain visibly blocked and retry
+at the normal interval without restarting investigations or repeating writes.
 Older attempts may
 have basic history only. Optional `--resolve-on-completion` hands off a verified
 draft PR or confirmed cause as `Resolved`; this is not merge or deployment.
@@ -72,8 +84,10 @@ draft PR or confirmed cause as `Resolved`; this is not merge or deployment.
 Completed investigations offer **Continue in FixLab**: review the refreshed
 ticket and related PRs, confirm the scope, then prepare and submit a normal
 local job. Existing work is preserved; tool/data grants do not transfer.
-Ticket comments use a moderate high-level summary with changes, actual checks
-and a next action; expandable reports retain the technical detail.
+New non-trace ticket comments show only the finding, verified PR links and target
+branches, actual validation and the next action. Technical reports, source
+references and version evidence remain in Watcher jobs. Linked PRs are reviewed
+before execution so existing work and branch mismatches are not omitted.
 New watcher trace feedback also attaches **Rendered trace results**, a local PNG
 grid of telemetry metadata and exact profile-approved API routes or log messages,
 not an Azure Portal screenshot or validation proof. Diagnostic lines refer to the
