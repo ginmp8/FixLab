@@ -97,6 +97,10 @@ the reviewed hosted sign-in and proof helper with the target's explicit environm
 It does not start local React or admit an unauthenticated job. The selection is
 validated against current profile targets, bound to the owning dashboard's
 confirmed request, and cannot override an existing job's selected target.
+Hosted targets accept profile-approved non-production environment names, including
+custom QA names, while rejecting production aliases, live and local environments.
+Browser-only form submissions explicitly retain the selected target, including
+local, rather than allowing URLs in the request text to override that choice.
 Diagnostic capture and export conservatively omit whole URL-containing excerpts
 with ASCII tabs or line breaks, including split schemes and previously omitted
 URL prefixes, rather than retaining potentially private URL continuations.

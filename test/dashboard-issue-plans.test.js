@@ -599,6 +599,17 @@ test("hosted browser plans generate real target-bound journeys without granting 
     else { process.env.FIXLAB_BROWSER_TARGET = originalTarget; }
   }
   assert.equal(issuePlanConfiguration(f.repository, f.profile, "dev", false, "local").browser.target, "local");
+  f.profile.environments.push("qa");
+  f.profile.browserAutomation.targets["hosted-qa"] = {
+    environment: "qa", url: "https://portal.qa.example.test/",
+    statusPaths: [".auth/qa/state.json"]
+  };
+  assert.equal(issuePlanConfiguration(f.repository, f.profile, "qa", false, "hosted-qa").browser.environment, "qa");
+  for (const environment of ["production", "prod", "prd", "live", "local", "unconfigured"]) {
+    if (environment !== "unconfigured") { f.profile.environments.push(environment); }
+    f.profile.browserAutomation.targets["hosted-qa"].environment = environment;
+    assert.throws(() => issuePlanConfiguration(f.repository, f.profile, "dev", false, "hosted-dev"), /non-production/u);
+  }
 });
 
 test("browser execution requires local dependencies and ignored files, and cleans only its own artifacts", async t => {

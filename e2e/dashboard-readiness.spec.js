@@ -866,6 +866,7 @@ test("dashboard submits per-run interception without optional folder preflight",
   await page.locator("#start-button").click();
   await expect.poll(() => submitted?.testMutationMode).toBe("intercepted");
   expect(submitted.mode).toBe("playwright-only");
+  expect(submitted.browserTarget).toBe("local");
   expect(submitted.permissionPreflight).toBeUndefined();
   await page.locator("#job-test-mutation-mode").selectOption("none");
   await expect(page.locator("#job-test-mutation-mode")).toHaveValue("none");
@@ -2162,13 +2163,18 @@ test("first-time hosted sign-in works before any job without starting local Reac
       frontendStarts += 1;
       await route.fulfill({ status: 409, contentType: "application/json", body: '{"error":"Hosted sign-in must not start React"}' });
     });
-    await openWorkflowControls(page, url);
+    await page.goto(url);
+    await page.locator('.workspace-navigation [data-open="connections-group"]').click();
     await expect(page.getByLabel("Authentication target")).toBeVisible({ timeout: 3000 });
     await page.getByLabel("Authentication target").selectOption("hosted-dev");
     await page.getByRole("button", { name: "Connect Playwright", exact: true }).click();
     await expect(page.locator("#playwright-status")).toHaveText("Connected", { timeout: 15000 });
     expect(frontendStarts).toBe(0);
     expect((await (await page.request.get(`${url}/api/status`)).json()).job).toBeNull();
+    await page.locator('.workspace-navigation [data-open="details-group"]').click();
+    if (await page.locator("#run-options").getAttribute("open") === null) {
+      await page.locator("#run-options > summary").click();
+    }
     await page.locator('input[name="mode"][value="playwright-only"]').check();
     await page.locator("#request").fill("Validate the selected hosted DEV fixture.");
     await expect(page.locator("#start-button")).toBeEnabled();

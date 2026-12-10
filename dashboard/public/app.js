@@ -3293,7 +3293,7 @@ form.addEventListener("submit", async (event) => {
         runAllUiScenarios: data.get("runAllUiScenarios") === "on",
         targetEnvironment: data.get("mode") === "playwright-only" && playwrightTarget.value !== "local"
           ? authenticationSelection().targetEnvironment : data.get("targetEnvironment"),
-        ...(data.get("mode") === "playwright-only" && playwrightTarget.value !== "local"
+        ...(data.get("mode") === "playwright-only"
           ? { browserTarget: playwrightTarget.value } : {}),
         testMutationMode: data.get("testMutationMode") ?? "",
         allowPostRequests: !allowPostRequestsInput.disabled && data.get("allowPostRequests") === "on",

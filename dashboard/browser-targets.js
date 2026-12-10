@@ -67,7 +67,7 @@ export function configuredBrowserTargets(profile, repository = process.cwd()) {
         Object.keys(target).some(key => !["environment", "url", "statusPaths"].includes(key)) ||
         typeof target.environment !== "string" ||
         !environments.some(environment => environment.toLowerCase() === target.environment.trim().toLowerCase()) ||
-        !/^(?:dev|development|test|sit|uat|ppe)$/iu.test(target.environment)) {
+        /^(?:prod|prd|production|live|local)$/iu.test(target.environment.trim())) {
       throw new Error("Each hosted browser target requires a named, profile-approved non-production environment.");
     }
     if (typeof target.url !== "string" || target.url.length > 2000) {
