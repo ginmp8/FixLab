@@ -209,12 +209,11 @@ export function credentialUrlSpans(value) {
     if (!length) {
       const unquotedArgument = !scope && /(?:^|\s)--?[\w-]+=$/u.test(value.slice(0, start));
       const bounded = unquotedArgument ? candidate.split(/\s+(?=--?[A-Za-z])/u, 1)[0] : candidate;
-      const authority = bounded.match(/^https?:\/\/([^/?#"'<>]*)/iu)?.[1] ?? "";
+      const authority = bounded.match(/^https?:\/\/([^/?#]*)/iu)?.[1] ?? "";
       const separator = authority.lastIndexOf("@");
       const userinfo = authority.slice(0, separator);
       const host = authority.slice(separator + 1).match(/^\S+/u)?.[0];
-      const spaced = separator >= 0 && host &&
-        (scope || start === 0 || /^[^\s:]+:/u.test(userinfo))
+      const spaced = separator >= 0 && host
         ? `${scheme[0]}${userinfo}@${host}` : null;
       if (spaced) {
         try {

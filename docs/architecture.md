@@ -186,6 +186,9 @@ source values and HTML attributes cannot join a public URL to an unrelated email
 Bounded URL candidates with literal spaces in userinfo are also checked by the
 URL parser; quoting does not make passwords safe to retain. Unquoted option
 values stop at the next explicit option rather than absorbing an unrelated email.
+Inside those established boundaries, literal quotes do not terminate userinfo,
+and prose prefixes do not make spaced usernames safe. Ambiguous unframed URL/email
+text is conservatively rejected rather than assuming it contains separate values.
 Valid serialized strings are checked independently by the bounded JSON decoder;
 remaining command content is checked through that decoder before retention.
 Adjacent shell URL segments are checked for a continuing authority before a

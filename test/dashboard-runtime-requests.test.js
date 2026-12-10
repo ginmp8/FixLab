@@ -203,6 +203,8 @@ test("authorization source identifiers are reviewable without exposing authoriza
     `Recorded "change: headers.set(${" ".repeat(127)}"Authorizatio\\u006e", "synthetic-private-value");`,
     `Recorded "change: headers.${" ".repeat(200)}append(${" ".repeat(200)}"Authorizatio\\u006e", "synthetic-private-value");`,
     "https://reviewer:synthetic-private-value\t@example.invalid",
+    'https://reviewer:space synthetic-private-value"tail@example.invalid/path',
+    "See https://review er:synthetic-private-value@example.invalid/path",
     "https://reviewer:\nsynthetic-private-value\"tail@example.invalid/path",
     "https://reviewer:\nsynthetic-private-value'tail@example.invalid/path",
     '{"https://reviewer:synthetic-private-value@example.invalid": "label"}',
@@ -249,6 +251,8 @@ test("shell URL authorities retain credential checks across adjacent quoted segm
   commands.push('node inspect.mjs --url="https://reviewer:space synthetic-private-value"@example.invalid/path');
   commands.push(`node inspect.mjs "https://reviewer:synthetic-private-value":'suffix withspace@example.invalid'`);
   commands.push('node inspect.mjs "https://reviewer:space synthetic-private-value"@example.invalid/path');
+  commands.push('https://reviewer:space synthetic-private-value"tail@example.invalid/path');
+  commands.push("See https://review er:synthetic-private-value@example.invalid/path");
   for (const quote of ['"', "'"]) {
     for (const suffix of [
       ":suffix@example.invalid",
