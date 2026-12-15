@@ -14,7 +14,7 @@ test("security finding guidance reaches each runtime, watcher and initialized ag
     assert.ok(buildJobPrompt({ request: "Investigate the security finding.", mode })
       .includes(SECURITY_EVIDENCE_GUIDANCE), mode);
     assert.ok(buildJobPrompt({ request: "Investigate the linked ticket.", mode,
-      workItem: { id: 1, title: "[S360] Hercules vulnerability" } })
+      workItem: { id: 1, title: "Dependency vulnerability" } })
       .includes(SECURITY_EVIDENCE_GUIDANCE), mode);
     assert.ok(!buildJobPrompt({ request: "Validate the reported behavior.", mode })
       .includes(SECURITY_EVIDENCE_GUIDANCE), mode);

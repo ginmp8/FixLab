@@ -729,6 +729,15 @@ npm install --global .
 fixlab --help
 ```
 
+For source dependency installs, the lockfile keeps exact versions and integrity
+hashes without pinning registry tarball URLs. The repository's `.npmrc` sets
+`omit-lockfile-registry-resolved=true` without selecting a registry. `npm ci`
+therefore uses the installer's configured registry, including an approved
+organizational mirror, rather than forcing direct public npm access. Configure
+registry access and authentication locally using the organization's supported
+instructions; do not commit feed URLs or credentials. The selected registry
+must provide the locked packages and supported-platform dependencies.
+
 This installs the `fixlab` command. The CLI retains the packaged Agency plugin
 and launches it through the existing `agency` executable.
 

@@ -32,7 +32,7 @@ See [watcher commands and limitations](commands.md#tagged-ticket-watcher).
 
 ## Optional security finding evidence
 
-Repositories investigating S360, Hercules or similar findings can configure
+Repositories investigating security findings can configure
 `analysis.securityEvidence` once. New packaged profiles include a disabled,
 empty configuration; older profiles remain disabled without modification.
 No application-specific project, path or scanner is selected automatically.

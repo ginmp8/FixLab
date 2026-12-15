@@ -48,7 +48,7 @@ See [shared setup](docs/repository-onboarding.md#reusing-one-checkout-for-sequen
 
 ## What you can do
 
-For S360/Hercules and similar security findings, optional
+For security findings, optional
 [security-evidence onboarding](docs/repository-onboarding.md#optional-security-finding-evidence)
 configures each repository's approved linked-ticket sources, artifact mappings
 and reviewed scanner helper. `fixlab security-evidence` reports missing access
